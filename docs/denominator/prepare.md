@@ -20,26 +20,22 @@ Builds the pool tools image, compiles the nominator-pool contract that ships wit
 | `--contract-source` | DIR   | the copy evernode installs | Another nominator-pool source directory.                             |
 | `--new-contract`    |       | off                        | Move a node whose pools are deployed to new pools.                   |
 | `--force`           |       | ask                        | Drop recorded pools that still hold funds without asking.            |
-| `--yes`             |       | ask                        | Skip the confirmation prompt. It does not answer the question above. |
+| `--yes`             |       | ask                        | Skip the confirmation prompt; dropping funded pools needs `--force`. |
 
 ## Behaviour
 
 - Denominator validators only, after `wallet deploy`, or `wallet verify` for an existing Safe: an address depends on the Safe.
-- Needs Docker. The first run builds the tools image, which downloads its packages.
-- Restores a tools image that an image prune removed. With the same contract source and terms it gives the same pools and the same image, so the pools' cycle resumes at its next run.
-- The node need not be running, except to read a pool that prepare would drop.
+- Needs Docker, and a synchronized node only to read a pool it would drop. The first run builds the tools image, which downloads its packages.
+- With the same contract source and terms, it rebuilds a tools image that an image prune removed, and keeps the same pools.
 - Refuses terms outside what `node setup` accepts, such as more than 40 stakers.
 - Refuses code that gives other addresses than the deployed pools', unless `--new-contract`.
-- **A pool it would drop is read first.** This happens with other code and `--new-contract`, or with other terms before deploy. Prepare reads:
-  - the pool's balance;
-  - its stake at the elector;
-  - its stakers and queued withdrawals;
-  - the Safe's unsigned transactions to it.
-- **A pool that holds anything is dropped only when you answer yes, or with `--force`.** `--yes` does not answer this question, and without a terminal prepare refuses. evernode no longer maintains a dropped pool: nothing counts its rounds, recovers its stake or pays its withdrawals. The result lists each dropped pool with what it held.
-- **A pool it cannot read blocks the change once the pools are deployed,** unless `--force`. Before deploy, prepare goes on and lists the pool as not checked.
-- **Moving to pools that do not exist yet sets the stage back to `denominator-prepared`.** Deploy, verify and deposit follow.
+- While the node still bids, it refuses to drop a pool that holds anything or cannot be read: run `election stop` first.
+- Before it drops a pool that holds anything (a balance, a stake at the elector, stakers, queued withdrawals, an unsigned Safe transaction to it or funds in its deployer), it asks. `--force` answers yes, `--yes` does not, and without a terminal it refuses.
+- Once the pools are deployed, a pool or Safe it cannot read blocks the drop unless `--force`; before deploy, such a pool is listed as not checked.
+- evernode no longer maintains a dropped pool. The result lists each dropped pool with what it held.
+- Pools it did not record before set the stage back to `denominator-prepared`: deploy, verify and deposit follow. With none of the old pools left, the pools' cycle is removed until `election start`.
 - A pool keeps its terms for life: the Safe as its validator wallet, the reward share, the staker limit and both minimums.
-- Prints the next command: `denominator deploy`.
+- Prints the next command: `denominator deploy` after a first run.
 
 ## See also
 

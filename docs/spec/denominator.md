@@ -33,9 +33,12 @@ Code: `denominator.handle_action`.
    Link reads nothing from the chain, and prepare reads it only for a pool it would drop.
 4. Ask for confirmation, except for `info`, `stakers`, `link` and `verify`.
 5. Take the election lock for `deploy`, `deposit`, `withdraw` and `retire`
-   ([LOCK-2](properties.md#lock-2)). `prepare` takes it itself, after any question it asks, and
-   only for the change.
-6. Run the command. Save the node record only if it succeeds.
+   ([LOCK-2](properties.md#lock-2)). `prepare` takes it itself, for the change alone
+   ([LOCK-3](properties.md#lock-3)).
+6. Run the command. A read of a pool (`_tools`) or a send to one (`_cycle`) first checks the
+   tools image (`require_tools_image`). Without the image, the command stops and names the image
+   and `denominator prepare`.
+7. Save the node record only if the command succeeds.
 
 ## Prepare, deploy and verify
 
@@ -48,25 +51,30 @@ Code: `denominator.handle_action`.
 **Logic**:
 
 1. Prepare builds the tools image, tagged by a fingerprint of its sources, and runs
-   `PREPARE_PROGRAM` in it. That program compiles, compares with the pinned hash, then builds for
-   each pool its StateInit, its address and a one-shot deployer with its trigger.
-   - **Other addresses:** it refuses addresses that differ from deployed pools' unless
-     `--new-contract`.
-   - **A pool about to be dropped (`_check_dropped_pools`):** prepare reads it with the recorded
-     tools image. It reads the account, its stake at the elector (the larger of the elector's credit
-     and the stake sent), its stakers and queue, and the Safe's unsigned transactions to it.
-   - **Asking:** a pool that holds anything is dropped only after a yes or `--force`. `--yes` does
-     not answer, and with no terminal prepare refuses.
-   - **An unreadable pool:** it blocks the drop at `denominator-deployed` and later, unless
-     `--force`. Before that it is listed as not checked.
-   - **The question comes before the election lock.** Only moving the files and rewriting `env.sh`
-     hold the lock.
-   - **The stage:** new pools that are not deployed yet set the stage back to
-     `denominator-prepared`.
-2. Deploy funds each missing pool's deployer from the Safe (`scripts.fund_nominator_deployer`) and
+   `PREPARE_PROGRAM` in it. The program compiles the contract, compares it with the pinned hash,
+   then builds for each pool its StateInit, its address and a one-shot deployer with its trigger.
+2. Prepare refuses addresses that differ from deployed pools' unless `--new-contract`.
+3. Prepare reads each recorded pool the new addresses drop (`_check_dropped_pools`) on a
+   synchronized node (`scripts.require_node_console`), with the recorded tools image. It reads the
+   account, what its deployer still holds, its stake at the elector (the larger of the elector's
+   credit and the stake sent), its stakers and queue, and the Safe's unsigned transactions to it.
+   When only the pool's own figures cannot be read, its balance still counts. A pool or Safe that
+   cannot be read stops prepare at `denominator-deployed` or later, unless `--force`; at an earlier
+   stage it is reported as not checked.
+4. A dropped pool that holds anything, or could not be read, stops prepare while the node can bid
+   (`elections.schedule_can_bid`), with `--force` too: the question comes before the election
+   lock ([LOCK-3](properties.md#lock-3)), and a bidding cycle could stake from the pool meanwhile.
+5. Otherwise such a pool needs a yes at the terminal, or `--force`. `--yes` does not count, and with
+   no terminal prepare stops.
+6. Under the election lock, prepare moves the files, records the pools and the image, and rewrites
+   `env.sh`. With none of the recorded pools left, it also removes the cron file: a run could only
+   fail until the new pools exist ([SETUP-6](properties.md#setup-6)).
+7. Pools it did not record before set the stage back to `denominator-prepared`
+   ([SETUP-1](properties.md#setup-1)).
+8. Deploy funds each missing pool's deployer from the Safe (`scripts.fund_nominator_deployer`) and
    sends the trigger through the console, three times at most, until the pool is active. The
    deployer creates the pool with a top-up (op 1) and deletes itself.
-3. Verify reads each pool through `getaccountstate` and the tool's `account`, and compares the
+9. Verify reads each pool through `getaccountstate` and the tool's `account`, and compares the
    code hash and every term with the manifest.
 
 **Result**: `config["denominator"]["pools"]`, `DENOMINATOR_ADDRS` and `DENOMINATOR_TOOLS_IMAGE` in
@@ -80,12 +88,10 @@ built. A deploy that stops after paying is run again; a paid deployer is not pai
 [denominator deposit](../denominator/deposit.md), [denominator withdraw](../denominator/withdraw.md):
 `denominator.deposit`, `withdraw`, through `denominator_cycle.sh send`.
 
-**Requires**: stage `denominator-verified` or later. A withdrawal needs an idle pool. It is at most
-the pool's balance less three things:
-- the stakers' funds;
-- the 10-token reserve;
-- a year of storage for a full pool at the current config 18 prices (`storage_year`: 150 cells
-  and 36,000 bits, which is the pinned code with 40 stakers plus the account cell).
+**Requires**: stage `denominator-verified` or later. A withdrawal needs an idle pool, and is at
+most the pool's balance less its stakers' funds, the 10-token reserve and a year of storage for a
+full pool at the current config 18 prices (`storage_year`). A full pool is 150 cells and 36,000
+bits: the pinned code with 40 stakers, plus the account cell.
 
 **Logic**: the cycle script builds the body (op 4, or op 5 with the amount), submits it from the
 Safe with `Submit_And_Identify` and signs it through with `Complete_And_Await`. A deposit is
@@ -131,14 +137,16 @@ unless `--force` (`nodes._refuse_while_pools_need_their_cycle`).
 [denominator info](../denominator/info.md), [denominator stakers](../denominator/stakers.md),
 [denominator link](../denominator/link.md), [denominator retire](../denominator/retire.md).
 
-**Logic**: info and stakers read each pool, the elector's credit and the Safe. Link builds every
-Oberton link from the recorded addresses and fixed bodies, offline. It does so only at
-`denominator-verified` or `ready-for-elections`: a deposit to an address with no pool yet would not
-be credited to the staker. Retire refuses in five cases, then removes the cron file:
-- while bidding;
-- while a stake is out;
-- while the elector owes a pool;
-- while a withdrawal is queued;
-- while the Safe holds an unsigned transaction to a pool. It reads them with
-  `scripts.read_wallet_pending`, which is the cycle's `Pending_To` rule, and refuses if the Safe
-  cannot be read.
+**Logic**:
+
+1. Info and stakers read each pool, the elector's credit and the Safe; info also reads config 18
+   for a year of storage (`storage_year`).
+2. Link builds every Oberton link from the recorded addresses and fixed bodies, offline, only at
+   `denominator-verified` or `ready-for-elections`: a deposit to an address with no pool yet is not
+   credited to the staker.
+3. Retire refuses while bidding. It reads the Safe's unsigned transactions
+   (`scripts.read_wallet_pending`, the rule of the cycle's `Pending_To`), and stops if the Safe
+   cannot be read.
+4. Retire then reads each pool. It refuses, naming every reason, while the Safe holds an unsigned
+   transaction to a pool, a stake is out, the elector owes a pool or a withdrawal is queued.
+   Otherwise it removes the cron file.

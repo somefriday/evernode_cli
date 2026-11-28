@@ -477,11 +477,16 @@ def prepare(store, config, *, source=None, new_contract=False, force=False):
                 store.node_directory(config["name"]) / "scripts" / "env.sh",
                 configuration.build_node_environment(config),
             )
+            # With none of its pools left, the cycle could only fail at every run
+            # until the new ones exist (SETUP-6); election start installs it again.
+            schedule_removed = bool(deployed) and on_chain and not any(address in deployed for address in addresses)
+            if schedule_removed:
+                elections.disable_node_election_schedule(config["name"])
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     if deployed and on_chain and any(address not in deployed for address in addresses):
-        # A pool that does not exist yet takes deploy, verify and deposit again;
-        # until then election start refuses.
+        # A pool this node did not record before takes deploy, verify and deposit
+        # again, even one already on chain; until then election start refuses.
         config["setup_stage"] = "denominator-prepared"
     if config.get("setup_stage") in ("wallet-deployed", "imported", "denominator-prepared"):
         config["setup_stage"] = "denominator-prepared"
@@ -506,6 +511,8 @@ def prepare(store, config, *, source=None, new_contract=False, force=False):
     if dropped:
         # The only record left of them: evernode no longer reads or maintains these.
         result["dropped_pools"] = dropped
+    if schedule_removed:
+        result["cycle"] = "removed: election start installs it again once the new pools are funded"
     return config, result
 
 
@@ -516,12 +523,15 @@ def _tokens(nanotokens):
 
 
 def _pool_holdings(store, config, item, pending):
-    """What one pool holds: its balance, its stake at the elector, its stakers and
-    queue, and the Safe's unsigned transactions to it (PENDING, or UNKNOWN).
+    """What one pool holds, as far as the node can tell: its balance, its stake at
+    the elector, its stakers and queue, the Safe's unsigned transactions to it
+    (PENDING, or UNKNOWN), and what its one-shot deployer still holds.
 
     An address that never existed holds nothing and needs no tools image. The
-    rest is read with the tools image the node records, which matches the code
-    of the pools it records.
+    pool's own figures are read with the tools image the node records, which
+    matches the code of the pools it records. When they cannot be read, the
+    balance still is, and the reason goes under not_checked. Raises only when the
+    node cannot return the accounts at all.
     """
     address = item["address"]
     unsigned = pending if pending == UNKNOWN else sum(
@@ -529,18 +539,27 @@ def _pool_holdings(store, config, item, pending):
     )
     holdings = {"pool": item["label"], "address": address, "balance_nanotokens": "0",
                 "at_elector_nanotokens": "0", "stakers": 0, "queued_withdrawals": 0,
-                "unsigned_safe_transactions": unsigned}
+                "unsigned_safe_transactions": unsigned, "deployer_nanotokens": "0"}
+    if item.get("factory"):
+        # A deployer paid but never triggered keeps its funds. After a prepare
+        # from other code or terms, only a prepare from these can trigger it.
+        holdings["deployer_nanotokens"] = str(int(_account(config, item["factory"]).get("balance") or 0))
     account = _account(config, address)
     kind = account.get("acc_type")
     if kind == "Nonexist":
         return holdings
     if kind not in ("Active", "Uninit", "Frozen"):
         raise process.OperationError("the node did not return its account")
-    pool = read_pool(store, config, address).get("pool") or {}
-    credit = int(scripts.read_elector_credit(store, config, address)["recoverable_nanotokens"])
+    holdings["balance_nanotokens"] = str(int(account.get("balance") or 0))
+    try:
+        pool = read_pool(store, config, address).get("pool") or {}
+        credit = int(scripts.read_elector_credit(store, config, address)["recoverable_nanotokens"])
+    except (process.OperationError, KeyError, TypeError, ValueError) as exc:
+        holdings.update(at_elector_nanotokens=UNKNOWN, stakers=UNKNOWN, queued_withdrawals=UNKNOWN,
+                        not_checked=str(exc))
+        return holdings
     sent = int(pool.get("stakeAmountSent") or 0) if pool.get("state") else 0
     holdings.update(
-        balance_nanotokens=str(int(account.get("balance") or 0)),
         at_elector_nanotokens=str(max(credit, sent)),
         stakers=int(pool.get("nominatorsCount") or 0),
         queued_withdrawals=int(pool.get("withdrawRequests") or 0),
@@ -549,21 +568,34 @@ def _pool_holdings(store, config, item, pending):
 
 
 def _holds_something(holdings):
-    return bool(
-        int(holdings["balance_nanotokens"]) or int(holdings["at_elector_nanotokens"])
-        or holdings["stakers"] or holdings["queued_withdrawals"]
-        or holdings["unsigned_safe_transactions"] != 0
-    )
+    """Whether a dropped pool holds anything to ask about. A figure that could not
+    be read does not count here; the question shows it, and the pool's balance,
+    read first, does count."""
+    figures = (holdings.get(key, 0) for key in ("balance_nanotokens", "at_elector_nanotokens", "deployer_nanotokens",
+                                                "stakers", "queued_withdrawals", "unsigned_safe_transactions"))
+    return any(str(value).isdigit() and int(value) > 0 for value in figures)
+
+
+def _figure(value, unit=""):
+    return value if value == UNKNOWN else f"{value}{unit}"
 
 
 def _dropping_question(held):
-    lines = [
-        f"Pool {entry['pool']} ({entry['address']}) still holds {_tokens(entry['balance_nanotokens'])} tokens "
-        f"in the pool and {_tokens(entry['at_elector_nanotokens'])} at the elector; it has {entry['stakers']} "
-        f"staker(s) and {entry['queued_withdrawals']} queued withdrawal(s), and the Safe holds "
-        f"{entry['unsigned_safe_transactions']} unsigned transaction(s) to it."
-        for entry in held
-    ]
+    lines = []
+    for entry in held:
+        if "not_checked" in entry:
+            line = (f"Pool {entry['pool']} ({entry['address']}) still holds {_tokens(entry['balance_nanotokens'])} "
+                    f"tokens in the pool; its stake at the elector, stakers and queue could not be read "
+                    f"({entry['not_checked']}).")
+        else:
+            line = (f"Pool {entry['pool']} ({entry['address']}) still holds {_tokens(entry['balance_nanotokens'])} "
+                    f"tokens in the pool and {_tokens(entry['at_elector_nanotokens'])} at the elector; it has "
+                    f"{entry['stakers']} staker(s) and {entry['queued_withdrawals']} queued withdrawal(s).")
+        line += f" The Safe holds {_figure(entry['unsigned_safe_transactions'])} unsigned transaction(s) to it."
+        if int(entry.get("deployer_nanotokens", 0)):
+            line += (f" Its deployer holds {_tokens(entry['deployer_nanotokens'])} tokens, which only a prepare "
+                     "from the same code and terms lets deploy use.")
+        lines.append(line)
     lines.append(
         "Once dropped, evernode no longer maintains " + ("it" if len(held) == 1 else "them")
         + ": nothing counts rounds, recovers a stake or pays a withdrawal there, and the validator's "
@@ -579,36 +611,56 @@ def _check_dropped_pools(store, config, dropped, on_chain, force):
 
     Nothing maintains a dropped pool: no rounds are counted, no stake recovered,
     no withdrawal paid, and the validator's funds in it are out of evernode's
-    reach. Only --force answers the question; --yes does not, so a habitual
-    --yes cannot drop funds. A pool that cannot be read blocks the change once
-    the pools are deployed, unless --force; before that, prepare works without
-    the node and reports such a pool as not checked.
+    reach. The pools are read on a synchronized node only: a lagging one would
+    show a deployed pool as never deployed. Once the pools are deployed, a pool
+    or a Safe that cannot be read blocks the change, unless --force; before
+    that, prepare works without the node and reports such a pool as not checked.
+
+    A pool that holds anything is dropped only while the node does not bid: the
+    question comes before the election lock, so a bidding cycle could stake
+    from the pool while prepare waits for the answer. Only --force answers the
+    question; --yes does not, so a habitual --yes cannot drop funds.
     """
     if not dropped:
         return []
     pending = _reading(
         lambda: scripts.read_wallet_pending(store, config, safe_address(config)).get("pending_transactions", [])
     )
-    checked, unread = [], []
-    for item in dropped:
-        try:
-            checked.append(_pool_holdings(store, config, item, pending))
-        except (process.OperationError, KeyError, TypeError, ValueError) as exc:
-            unread.append({"pool": item["label"], "address": item["address"], "not_checked": str(exc)})
-    if unread and on_chain and not force:
+    report = []
+    try:
+        scripts.require_node_console(config)
+    except process.OperationError as exc:
+        report = [{"pool": item["label"], "address": item["address"], "not_checked": str(exc)} for item in dropped]
+    else:
+        for item in dropped:
+            try:
+                report.append(_pool_holdings(store, config, item, pending))
+            except (process.OperationError, KeyError, TypeError, ValueError) as exc:
+                report.append({"pool": item["label"], "address": item["address"], "not_checked": str(exc)})
+    unread = [entry for entry in report if "not_checked" in entry]
+    if on_chain and not force and (unread or pending == UNKNOWN):
+        reasons = [f"pool {entry['pool']} ({entry['address']}) could not be read: {entry['not_checked']}"
+                   for entry in unread]
+        if pending == UNKNOWN:
+            reasons.append("the Safe's unsigned transactions could not be read")
         raise process.OperationError(
-            "Nothing was changed: "
-            + "; ".join(f"pool {entry['pool']} ({entry['address']}) could not be read: {entry['not_checked']}"
-                        for entry in unread)
-            + ". Rerun once the node runs and its pools can be read, or pass --force to drop them unread"
+            "Nothing was changed: " + "; ".join(reasons)
+            + ". Rerun once the node is synchronized and they can be read, or pass --force to drop the pools "
+            "unread"
         )
-    held = [entry for entry in checked if _holds_something(entry)]
+    held = [entry for entry in report if _holds_something(entry)]
+    # A pool that could not be read may hold anything: it waits for the bids to stop too.
+    if (held or unread) and elections.schedule_can_bid(config):
+        raise process.OperationError(
+            f"{config['name']} still bids, and its cycle could stake from a pool while prepare drops it. "
+            f"Nothing was changed; stop bidding first: evernode election stop -n {config['name']}"
+        )
     if held and not force:
         question = _dropping_question(held)
         if not sys.stdin.isatty():
             raise process.OperationError(f"{question} Nothing was changed; --force drops them without asking")
         ui.confirm_operation(False, question, flag="--force")
-    return checked + unread
+    return report
 
 
 def _wait_active(config, address, attempts=15, delay=4):

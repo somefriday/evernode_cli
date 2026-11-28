@@ -334,8 +334,24 @@ class PrepareTests(unittest.TestCase):
     FUNDED = {POOL_A: {"acc_type": "Active", "balance": 13797964098}}
 
     @contextlib.contextmanager
-    def stubs(self, addresses, *, accounts=None, pools=None, credit=0, pending=(), tty=False, answer="n"):
+    def stubs(self, addresses, *, accounts=None, pools=None, credit=0, pending=(), tty=False, answer="n",
+              synchronized=True, bids=False):
+        """PENDING may be an exception, the Safe's list then unreadable; so may a
+        value in ACCOUNTS or POOLS. BIDS: the node's schedule may still bid."""
         events = []
+
+        def pool(store, config, address):
+            found = (pools or {})[address]
+            if isinstance(found, Exception):
+                raise found
+            return found
+
+        def console(config):
+            if not synchronized:
+                raise process.OperationError("The node is not synchronized")
+
+        def unschedule(name):
+            events.append("unschedule")
 
         def compile_pools(command, timeout):
             staging = Path(command[command.index("-v") + 1].split(":", 1)[0])
@@ -367,9 +383,14 @@ class PrepareTests(unittest.TestCase):
             patch("evernode.process.execute_command", side_effect=compile_pools),
             patch.object(elections, "hold_election_lock", side_effect=lock),
             patch.object(denominator, "_account", side_effect=account),
-            patch.object(denominator, "read_pool", side_effect=lambda store, config, address: pools[address]),
+            patch.object(denominator, "read_pool", side_effect=pool),
             patch("evernode.scripts.read_elector_credit", return_value={"recoverable_nanotokens": str(credit)}),
-            patch("evernode.scripts.read_wallet_pending", return_value={"pending_transactions": list(pending)}),
+            patch("evernode.scripts.read_wallet_pending",
+                  side_effect=pending if isinstance(pending, Exception) else None,
+                  return_value={"pending_transactions": [] if isinstance(pending, Exception) else list(pending)}),
+            patch("evernode.scripts.require_node_console", side_effect=console),
+            patch.object(elections, "schedule_can_bid", return_value=bids),
+            patch.object(elections, "disable_node_election_schedule", side_effect=unschedule),
             patch("sys.stdin.isatty", return_value=tty),
             patch("builtins.input", side_effect=ask),
         ):
@@ -424,7 +445,7 @@ class PrepareTests(unittest.TestCase):
         )
         self.assertIsNone(error)
         config, result = done
-        self.assertEqual(events[0], f"read {POOL_A}")
+        self.assertLess(events.index(f"read {POOL_A}"), events.index("question"))
         self.assertLess(events.index("question"), events.index("lock"))
         self.assertEqual(
             [(entry["pool"], entry["balance_nanotokens"], entry["at_elector_nanotokens"], entry["stakers"])
@@ -435,6 +456,9 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(result["next"], "evernode denominator deploy -n v-pools")
         self.assertIn(self.NEW_A, env)
         self.assertNotIn(POOL_A, env)
+        # Neither pool the cycle maintained remains: the cycle goes under the lock.
+        self.assertGreater(events.index("unschedule"), events.index("lock"))
+        self.assertIn("election start installs it again", result["cycle"])
 
     def test_without_a_terminal_only_force_drops_a_pool_that_holds_funds(self):
         done, error, events, _ = self.prepare(
@@ -478,14 +502,14 @@ class PrepareTests(unittest.TestCase):
         self.assertNotIn("lock", events)
         done, error, _, _ = self.prepare(pool_config(), [self.NEW_A, self.NEW_B], accounts=down, force=True)
         self.assertIsNone(error)
-        self.assertEqual(done[1]["dropped_pools"][1]["not_checked"], "The node container is not running")
+        self.assertEqual(done[1]["dropped_pools"][0]["not_checked"], "The node container is not running")
         # Before deploy, prepare works without the node and reports what it could not check.
         done, error, events, _ = self.prepare(
             pool_config(stage="denominator-prepared"), [self.NEW_A, self.NEW_B], accounts=down, new_contract=False,
         )
         self.assertIsNone(error)
         self.assertNotIn("question", events)
-        self.assertIn("not_checked", done[1]["dropped_pools"][1])
+        self.assertIn("not_checked", done[1]["dropped_pools"][0])
 
     def test_a_pool_that_never_existed_is_dropped_without_a_question(self):
         done, error, events, _ = self.prepare(
@@ -503,10 +527,13 @@ class PrepareTests(unittest.TestCase):
             tty=True, answer="y",
         )
         self.assertIsNone(error)
-        self.assertEqual([event for event in events if event.startswith("read ")], [f"read {POOL_B}"])
+        self.assertEqual([event for event in events if event in (f"read {POOL_A}", f"read {POOL_B}")],
+                         [f"read {POOL_B}"])
         self.assertEqual([entry["pool"] for entry in done[1]["dropped_pools"]], ["B"])
-        # Pool A is deployed already, so the node stays ready.
+        # Pool A is deployed already, so the node stays ready, and its cycle stays.
         self.assertEqual(done[0]["setup_stage"], "ready-for-elections")
+        self.assertNotIn("unschedule", events)
+        self.assertNotIn("cycle", done[1])
 
     def test_an_unsigned_safe_transaction_to_a_pool_is_asked_about(self):
         done, error, events, _ = self.prepare(
@@ -516,7 +543,84 @@ class PrepareTests(unittest.TestCase):
         self.assertIsNone(done)
         question = events[events.index("question") + 1]
         self.assertIn(f"Pool A ({POOL_A}) still holds 0 tokens", question)
-        self.assertIn("the Safe holds 1 unsigned transaction(s) to it", question)
+        self.assertIn("The Safe holds 1 unsigned transaction(s) to it.", question)
+
+    def test_a_node_that_still_bids_drops_no_pool_that_holds_funds(self):
+        """The question comes before the election lock, so a bidding cycle could
+        stake from the pool while it waits; --force does not change that."""
+        for force in (False, True):
+            with self.subTest(force=force):
+                done, error, events, env = self.prepare(
+                    pool_config(), [self.NEW_A, self.NEW_B], accounts=self.FUNDED, pools={POOL_A: self.staked()},
+                    tty=True, answer="y", force=force, bids=True,
+                )
+                self.assertIsNone(done)
+                self.assertIn("v-pools still bids", str(error))
+                self.assertIn("stop bidding first: evernode election stop -n v-pools", str(error))
+                self.assertNotIn("question", events)
+                self.assertNotIn("lock", events)
+                self.assertIn(POOL_A, env)
+        # A pool that could not be read may hold anything, so --force waits for the bids to stop too.
+        done, error, events, _ = self.prepare(pool_config(), [self.NEW_A, self.NEW_B], synchronized=False,
+                                              force=True, bids=True)
+        self.assertIsNone(done)
+        self.assertIn("v-pools still bids", str(error))
+
+    def test_a_node_that_is_not_synchronized_cannot_vouch_for_a_pool(self):
+        """A lagging node would show a deployed pool as never deployed."""
+        done, error, events, _ = self.prepare(pool_config(), [self.NEW_A, self.NEW_B], synchronized=False)
+        self.assertIsNone(done)
+        self.assertIn("could not be read: The node is not synchronized", str(error))
+        self.assertFalse([event for event in events if event.startswith("read ")])
+        done, error, _, _ = self.prepare(
+            pool_config(stage="denominator-prepared"), [self.NEW_A, self.NEW_B], new_contract=False,
+            synchronized=False,
+        )
+        self.assertIsNone(error)
+        self.assertEqual({entry["not_checked"] for entry in done[1]["dropped_pools"]},
+                         {"The node is not synchronized"})
+
+    def test_an_unreadable_safe_blocks_the_drop_of_deployed_pools_only(self):
+        unreadable = process.OperationError("Could not read the pending transactions")
+        done, error, _, _ = self.prepare(
+            pool_config(), [self.NEW_A, self.NEW_B], accounts=self.FUNDED, pools={POOL_A: self.staked()},
+            pending=unreadable, tty=True, answer="y",
+        )
+        self.assertIsNone(done)
+        self.assertIn("the Safe's unsigned transactions could not be read", str(error))
+        # Before deploy, pools that never existed are dropped without a question.
+        done, error, events, _ = self.prepare(
+            pool_config(stage="denominator-prepared"), [self.NEW_A, self.NEW_B], new_contract=False,
+            pending=unreadable,
+        )
+        self.assertIsNone(error)
+        self.assertNotIn("question", events)
+        self.assertEqual(done[1]["dropped_pools"][0]["unsigned_safe_transactions"], denominator.UNKNOWN)
+
+    def test_a_pool_whose_figures_cannot_be_read_is_asked_about_with_its_balance(self):
+        """Before deploy, a pool a failed deploy created still holds the validator's
+        deploy funds, though the pruned tools image cannot read its figures."""
+        done, error, events, _ = self.prepare(
+            pool_config(stage="denominator-prepared"), [self.NEW_A, self.NEW_B], new_contract=False,
+            accounts={POOL_A: {"acc_type": "Active", "balance": 12370000000}},
+            pools={POOL_A: process.OperationError("The pool tools image is missing")}, tty=True, answer="n",
+        )
+        self.assertIsNone(done)
+        question = events[events.index("question") + 1]
+        self.assertIn(f"Pool A ({POOL_A}) still holds 12.37 tokens in the pool; its stake at the elector, "
+                      "stakers and queue could not be read (The pool tools image is missing).", question)
+
+    def test_a_paid_deployer_that_never_made_its_pool_is_asked_about(self):
+        factory_a = pool_config()["denominator"]["pools"][0]["factory"]
+        done, error, events, _ = self.prepare(
+            pool_config(stage="denominator-prepared"), [self.NEW_A, self.NEW_B], new_contract=False,
+            accounts={factory_a: {"acc_type": "Active", "balance": 13 * NANO}}, tty=True, answer="n",
+        )
+        self.assertIsNone(done)
+        question = events[events.index("question") + 1]
+        self.assertIn(f"Pool A ({POOL_A}) still holds 0 tokens", question)
+        self.assertIn("Its deployer holds 13 tokens, which only a prepare from the same code and terms lets "
+                      "deploy use.", question)
 
 
 class LinkTests(unittest.TestCase):
