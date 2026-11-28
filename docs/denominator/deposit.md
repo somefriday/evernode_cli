@@ -27,7 +27,7 @@ Sends the amount plus 1 token from the Safe to each pool, or to the one `--pool`
 - A pool bids only while the validator's funds are at least the minimum `node setup` set, and at least 101 tokens on a network without config 40, such as Everscale mainnet.
 - Once every pool holds that much, the node is ready for `election start`.
 - The validator's funds take the validator's share of each reward and absorb a loss before any staker's.
-- Holds the node's election lock: a scheduled run waits.
+- Holds the node's election lock: a scheduled run that starts meanwhile is skipped, with a `skipped` line in the log.
 
 ## See also
 

@@ -237,6 +237,8 @@ comments, tests and bug reports refer to it by that id. The format is in [rules.
     `depool confirm`;
   - `stake set`, `stake recover`, `stake confirm`;
   - `nominator prepare`, `nominator deploy`, `nominator submit`;
+  - `denominator deploy`, `denominator deposit`, `denominator withdraw`, `denominator retire`,
+    and the change `denominator prepare` makes once it has asked;
   - `wallet send`;
   - `node restart`, `node update`, and `node lsync` for both nodes;
   - the install step of `node sync-scripts`;
@@ -245,12 +247,13 @@ comments, tests and bug reports refer to it by that id. The format is in [rules.
   also reads `env.sh` and the scripts as it goes, so they must not change under it.
 - **Enforced by.** `setup_actions.ELECTION_LOCKED_ACTIONS`, `elections.hold_election_lock`,
   `nodes.apply_node_lifecycle_operation`, `nodes.update_node_image`, `nodes._local_sync_locks`,
-  `cli.handle_script_refresh`, `voting.pay_and_propose`, and the runner written by
-  `elections.write_election_programs`.
+  `cli.handle_script_refresh`, `voting.pay_and_propose`, `denominator.ELECTION_LOCKED`,
+  `denominator.prepare`, and the runner written by `elections.write_election_programs`.
 - **Checked by.** `tests/test_depool_commands.py`, `tests/test_node_management.py`,
-  `tests/test_voting.py`, `tests/test_wallet_send.py`.
+  `tests/test_voting.py`, `tests/test_wallet_send.py`, `tests/test_denominator.py`.
 
-Read-only commands (`depool info`, `stake status`, `nominator info`) do not take it.
+Read-only commands (`depool info`, `stake status`, `nominator info`, `denominator info`,
+`denominator stakers`, `denominator verify`, `denominator link`) do not take it.
 
 ### LOCK-3
 
@@ -261,9 +264,10 @@ Read-only commands (`depool info`, `stake status`, `nominator info`) do not take
 - **Why.** A prompt left open with the lock held would skip every scheduled run until someone
   answers.
 - **Enforced by.** `setup_actions.handle_setup_action`, `cli.handle_script_refresh`,
-  `voting.pay_and_propose`; in the engine, `propose` in `vote/src/campaign.rs`.
+  `voting.pay_and_propose`, `denominator.handle_action`, `denominator.prepare`; in the engine,
+  `propose` in `vote/src/campaign.rs`.
 - **Checked by.** `tests/test_depool_commands.py`, `tests/test_voting.py`,
-  `tests/test_wallet_send.py`.
+  `tests/test_wallet_send.py`, `tests/test_denominator.py`.
 
 ### LOCK-4
 
@@ -383,15 +387,21 @@ Read-only commands (`depool info`, `stake status`, `nominator info`) do not take
 **Setup commands run in stage order.**
 
 - **Rule.** Each `wallet` and `depool` setup command runs only at its own setup stage and for its
-  own wallet mode. Each `depool`, `stake` and `nominator` command runs only for its own validator
-  type. The nominator setup commands are ordered by what each needs: `nominator deploy` needs the
-  prepared contract, and `nominator verify` needs the active one. A setup command moves the stage
-  forward only from the stages before its own. The table is in
-  [state.md](state.md#setup-stages).
+  own wallet mode. Each `depool`, `stake`, `nominator` and `denominator` command runs only for its
+  own validator type. The nominator setup commands are ordered by what each needs: `nominator
+  deploy` needs the prepared contract, and `nominator verify` needs the active one. The
+  denominator ones are ordered the same way: `denominator deploy` needs the prepared pools, and
+  `denominator deposit` and `denominator link` need the verified ones. A setup command moves the
+  stage forward only from the stages before its own. The one exception is `denominator prepare`:
+  when it records pools it did not record before, it sets the stage back to
+  `denominator-prepared`.
+  The table is in [state.md](state.md#setup-stages).
 - **Why.** Each step uses what the step before it made and checked.
 - **Enforced by.** `wallets._require_stage`, `wallets.require_validator_type`,
-  `nominator._require_nominator`, `nominator._manifest`.
-- **Checked by.** `tests/test_solo_validation.py`, `tests/test_nominator.py`.
+  `nominator._require_nominator`, `nominator._manifest`, `denominator.require`,
+  `denominator._manifest`, `denominator.deposit`, `denominator.links`, `denominator.prepare`.
+- **Checked by.** `tests/test_solo_validation.py`, `tests/test_nominator.py`,
+  `tests/test_denominator.py`.
 
 ### SETUP-2
 

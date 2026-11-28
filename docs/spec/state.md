@@ -92,21 +92,24 @@ which is 3 from the kit's template and which the console writes into the elector
 `setup_stage` says how far setup has come. Each setup command requires one stage and one mode and
 moves to the next ([setup.md](setup.md)).
 
-| Stage                 | Reached by                                          | Next command                                   |
-| --------------------- | --------------------------------------------------- | ---------------------------------------------- |
-| `preparing`           | `node create`                                       | the node's first start moves it on             |
-| `node-started`        | first start                                         | `node setup`, then `wallet create` or `wallet recover` |
-| `wallet-created`      | `wallet create`                                     | `wallet deploy`                                |
-| `wallet-deployed`     | `wallet deploy`                                     | `depool prepare`, `stake set`, or `nominator prepare` |
-| `depool-prepared`     | `depool prepare`                                    | `depool deploy`                                |
-| `depool-deployed`     | `depool deploy`                                     | `depool stake-initial`                         |
-| `wallet-recovered`    | `wallet recover`                                    | `wallet verify`                                |
-| `wallet-verified`     | `wallet verify`, DePool validator                   | `depool verify`                                |
-| `imported`            | `depool verify`; `wallet verify`, solo or nominator | `election start`, `stake set`, or `nominator prepare` |
-| `nominator-prepared`  | `nominator prepare`                                 | `nominator deploy`                             |
-| `nominator-deployed`  | `nominator deploy`                                  | `nominator verify`                             |
-| `nominator-verified`  | `nominator verify`                                  | `stake set`                                    |
-| `ready-for-elections` | `depool stake-initial`; `stake set`                 | `election start`                               |
+| Stage                  | Reached by                                                                                    | Next command                                                                |
+| ---------------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `preparing`            | `node create`                                                                                 | the node's first start moves it on                                          |
+| `node-started`         | first start                                                                                   | `node setup`, then `wallet create` or `wallet recover`                      |
+| `wallet-created`       | `wallet create`                                                                               | `wallet deploy`                                                             |
+| `wallet-deployed`      | `wallet deploy`                                                                               | `depool prepare`, `stake set`, `nominator prepare` or `denominator prepare` |
+| `depool-prepared`      | `depool prepare`                                                                              | `depool deploy`                                                             |
+| `depool-deployed`      | `depool deploy`                                                                               | `depool stake-initial`                                                      |
+| `wallet-recovered`     | `wallet recover`                                                                              | `wallet verify`                                                             |
+| `wallet-verified`      | `wallet verify`, DePool validator                                                             | `depool verify`                                                             |
+| `imported`             | `depool verify`; `wallet verify`, solo, nominator or denominator                              | `election start`, `stake set`, `nominator prepare` or `denominator prepare` |
+| `nominator-prepared`   | `nominator prepare`                                                                           | `nominator deploy`                                                          |
+| `nominator-deployed`   | `nominator deploy`                                                                            | `nominator verify`                                                          |
+| `nominator-verified`   | `nominator verify`                                                                            | `stake set`                                                                 |
+| `denominator-prepared` | `denominator prepare`, also from a later stage when it records pools it did not record before | `denominator deploy`                                                        |
+| `denominator-deployed` | `denominator deploy`                                                                          | `denominator verify`                                                        |
+| `denominator-verified` | `denominator verify`                                                                          | `denominator deposit`                                                       |
+| `ready-for-elections`  | `depool stake-initial`; `stake set`; `denominator deposit` once every pool is funded          | `election start`                                                            |
 
 `wallets.next_setup_command` turns a stage into the command `node status` shows.
 
