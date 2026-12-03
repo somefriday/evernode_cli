@@ -838,9 +838,14 @@ def fund_proxies(store, config):
 
 def depool_stake_initial(store, config):
     require_validator_type(config, "depool", "stake")
+    assurance = str(config.get("settings", {}).get("ValidatorAssuranceT", 50000))
+    if config.get("setup_stage") in OPERATIONAL_STAGES:
+        raise process.OperationError(
+            "Initial stake can be done once in each round. Use "
+            f'"evernode depool stake -n {config["name"]} --amount {assurance}" instead'
+        )
     _require_stage(config, "new", "depool-deployed")
     fund_proxies(store, config)
-    assurance = str(config.get("settings", {}).get("ValidatorAssuranceT", 50000))
     scripts.execute_validator_script(
         store,
         config,

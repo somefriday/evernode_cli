@@ -995,6 +995,11 @@ class FocusedFeatureTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(process.OperationError, "requires setup stage"):
             wallets.depool_deploy(self.store, deploy_wallet)
+        staked = dict(stake, setup_stage="ready-for-elections")
+        with self.assertRaisesRegex(
+            process.OperationError, f"evernode depool stake -n {stake['name']} --amount 50000"
+        ):
+            wallets.depool_stake_initial(self.store, staked)
 
     def test_a_depool_whose_constructor_failed_is_not_marked_deployed(self):
         # review 1, #27 (bd-j vdp3): the deploy activated the account, but the constructor failed (exit 507)
