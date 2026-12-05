@@ -313,15 +313,15 @@ Command: [`nominator prepare`](../nominator/prepare.md). Code: `nominator.prepar
 1. Find the contract source: the directory named by flag, one recorded by an earlier prepare,
    one beside a local kit, or the copy installed with evernode
    (`nominator.resolve_contract_source`).
-2. Build the tools image from the source's `contracts/`, `tools/`, `package.json`,
-   `package-lock.json` and `PINNED.json`, unless an image with the same fingerprint exists. The
-   build fails if the contract does not compile to the code hash in `PINNED.json`.
-3. In that image, with no network, `tools/cells.cjs` works in a staging directory beside the
-   node's contract files:
-   1. compiles the contract into `code.boc` and compares its hash with the pinned one;
-   2. builds the contract's initial state from the owner and the Safe, which fixes its address;
-   3. builds the deployer's message, which fixes the deployer's address;
-   4. writes `manifest.json`.
+2. Build the tools image from the FunC toolchain and the source's `contracts/`, `tools/` and
+   `PINNED.json` (`compilers.func.build_image`), unless an image with the same fingerprint
+   exists. The build fails if the contract does not compile to the code hash in `PINNED.json`.
+3. In that image, with no network, in a staging directory beside the node's contract files:
+   1. `compile.cjs` compiles the contract into `code.boc` and refuses any hash but the pinned one;
+   2. `tools/cells.cjs` builds the contract's initial state from the owner and the Safe, which
+      fixes its address;
+   3. it builds the deployer's message, which fixes the deployer's address;
+   4. `manifest.json` is written.
 4. If the node's contract is deployed (stage `nominator-deployed`, `nominator-verified` or
    `ready-for-elections`) and this address differs, stop unless `--new-contract`: the node would
    bid from an empty contract while its stake sits in the old one. The staging directory is

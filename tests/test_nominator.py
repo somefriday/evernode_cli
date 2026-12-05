@@ -34,7 +34,9 @@ from evernode.arguments import build_argument_parser, normalize_address_argument
 from support import make_node_configuration
 
 VENDOR = Path(__file__).resolve().parents[1] / "evernode" / "vendor" / "single-nominator"
-ASSETS = Path(__file__).resolve().parents[1] / "evernode" / "assets"
+FUNC = Path(__file__).resolve().parents[1] / "evernode" / "compilers" / "func"
+# The contract tools run from their own folder and find the toolchain's packages here.
+NODE_ENV = dict(os.environ, NODE_PATH=str(FUNC / "node_modules"))
 # Bytes the reference experiment recorded from the chain; public data, kept with the tests.
 REFERENCE = Path(__file__).resolve().parent / "fixtures" / "nominator"
 OWNER = "-1:e253907b4dc0e9d64cb738df4895094ef8d115ae3e1742f637f0329608815913"
@@ -429,22 +431,26 @@ class CommandSeparationTests(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    (VENDOR / "node_modules").is_dir(),
-    "vendored contract tools are not installed in this checkout",
+    (FUNC / "node_modules").is_dir() and shutil.which("node"),
+    "the FunC toolchain is not installed in this checkout (npm ci in evernode/compilers/func)",
 )
 class ContractToolTests(unittest.TestCase):
     """The cell tooling, against bytes the reference experiment recorded.
 
-    These run the vendored tools directly rather than through the image, so a
-    checkout can check them without Docker. The image build repeats the code
-    hash check, so both paths are covered.
+    These run the vendored tools and the toolchain's compile.cjs directly rather
+    than through the image, so a checkout can check them without Docker. The
+    image build repeats the code hash check, so both paths are covered.
     """
 
     @classmethod
     def setUpClass(cls):
         cls.work = Path(tempfile.mkdtemp())
         cls.code = cls.work / "code.boc"
-        cls.compiled = json.loads(cls.cells("compile", str(cls.code)))
+        compiled = subprocess.run(
+            ["node", str(FUNC / "compile.cjs"), str(VENDOR), str(cls.code)],
+            capture_output=True, text=True, timeout=300, check=True,
+        )
+        cls.compiled = json.loads(compiled.stdout)
 
     @classmethod
     def tearDownClass(cls):
@@ -454,7 +460,7 @@ class ContractToolTests(unittest.TestCase):
     def cells(cls, *arguments):
         result = subprocess.run(
             ["node", "tools/cells.cjs", *arguments],
-            cwd=VENDOR, capture_output=True, text=True, timeout=300,
+            cwd=VENDOR, env=NODE_ENV, capture_output=True, text=True, timeout=300,
         )
         if result.returncode:
             raise AssertionError(result.stderr.strip() or result.stdout.strip())
@@ -484,7 +490,7 @@ class ContractToolTests(unittest.TestCase):
              " ? fs.readFileSync('contracts/imports/stdlib.fc', 'utf8') : fs.readFileSync(process.argv[1], 'utf8')})"
              ".then(r => console.log(Cell.fromBase64(r.codeBoc).hash().toString('hex')));",
              str(source)],
-            cwd=VENDOR, capture_output=True, text=True, timeout=300, check=True,
+            cwd=VENDOR, env=NODE_ENV, capture_output=True, text=True, timeout=300, check=True,
         )
         self.assertEqual(result.stdout.strip(), UPSTREAM_CODE_HASH)
 
@@ -496,9 +502,11 @@ class ContractToolTests(unittest.TestCase):
 
     def test_the_pinned_manifest_agrees_with_the_compiler(self):
         pinned = json.loads((VENDOR / "PINNED.json").read_text())
+        toolchain = json.loads((FUNC / "package.json").read_text())["dependencies"]
         self.assertEqual(pinned["codeHash"], self.compiled["codeHash"])
         self.assertEqual(
-            pinned["compiler"]["@ton-community/func-js"], self.compiled["compiler"]
+            (toolchain["@ton-community/func-js"], toolchain["@ton-community/func-js-bin"]),
+            (self.compiled["compiler"], self.compiled["compilerBinary"]),
         )
         self.assertEqual(pinned["upstreamVersion"], "v1.1")
 
@@ -521,7 +529,7 @@ class ContractToolTests(unittest.TestCase):
              "const init = loadStateInit(Cell.fromBoc(fs.readFileSync(process.argv[1]))[0].beginParse());"
              "fs.writeFileSync(process.argv[2], init.data.toBoc());",
              str(init), str(data)],
-            cwd=VENDOR, capture_output=True, text=True, timeout=300, check=True,
+            cwd=VENDOR, env=NODE_ENV, capture_output=True, text=True, timeout=300, check=True,
         )
         self.assertEqual(
             json.loads(self.cells("roles", str(data))), {"owner": owner, "validator": HOT}
@@ -558,7 +566,7 @@ class ContractToolTests(unittest.TestCase):
                  "const s = m.body.beginParse();"
                  "console.log(s.remainingBits, s.remainingRefs, s.loadBuffer(16).toString('hex'));",
                  str(trigger)],
-                cwd=VENDOR, capture_output=True, text=True, timeout=60, check=True,
+                cwd=VENDOR, env=NODE_ENV, capture_output=True, text=True, timeout=60, check=True,
             )
             bits, refs, value = result.stdout.split()
             self.assertEqual((bits, refs), ("128", "0"))
@@ -652,13 +660,13 @@ class ContractAddressGuardTests(unittest.TestCase):
         for name in self.ARTIFACTS:
             (work / name).write_text("deployed contract's " + name)
         with patch("evernode.nominator.resolve_contract_source", return_value=VENDOR), \
-                patch("evernode.nominator.build_tools_image", return_value=("local/tools:x", False)), \
+                patch("evernode.compilers.func.build_image", return_value=("local/tools:x", False)), \
                 patch("evernode.nominator.work_directory", return_value=work), \
                 patch("evernode.nominator.process.execute_command", side_effect=tools), \
                 patch("evernode.nominator.configuration.write_node_environment") as written:
             try:
                 _, self.result = nominator.prepare(unittest.mock.MagicMock(), config, source=None,
-                                                   recipe=None, new_contract=new_contract)
+                                                   new_contract=new_contract)
                 error = None
             except process.OperationError as caught:
                 error = caught
@@ -838,7 +846,7 @@ class SafeTransportTests(unittest.TestCase):
         self.assertFalse((VENDOR / "tools" / "wallet-sign").exists())
         self.assertFalse((VENDOR / "contracts" / "everwallet.code.boc").exists())
         self.assertNotIn(
-            "rust", (ASSETS / "nominator-tools.Dockerfile").read_text().lower()
+            "rust", (FUNC / "Dockerfile").read_text().lower()
         )
 
     def test_the_owner_may_not_also_be_the_wallet_that_instructs(self):
@@ -849,7 +857,7 @@ class SafeTransportTests(unittest.TestCase):
         }
         config = nominator_config(wallet=profile, settings={"NOMINATOR_OWNER": OWNER})
         with self.assertRaises(process.OperationError) as caught:
-            nominator.prepare(None, config, source=None, recipe=None)
+            nominator.prepare(None, config, source=None)
         self.assertIn("different accounts", str(caught.exception))
 
 
@@ -1075,77 +1083,10 @@ class ToolIsolationTests(unittest.TestCase):
         self.assertIn("none", calls[0])
 
     def test_the_image_carries_no_signer(self):
-        recipe = (ASSETS / "nominator-tools.Dockerfile").read_text()
+        recipe = (FUNC / "Dockerfile").read_text()
         for absent in ("wallet-sign", "cargo", "FROM rust"):
             with self.subTest(absent=absent):
                 self.assertNotIn(absent, recipe)
-
-
-class ToolImageTagTests(unittest.TestCase):
-    """The image's identity must be what the image is built from.
-
-    A vendored checkout with 'npm install' run in it holds symlinks and
-    hundreds of megabytes the image never uses, since the compiler comes from
-    the lockfile inside the build. Fingerprinting the whole directory made
-    preparation fail outright on those symlinks.
-    """
-
-    def stage(self, source):
-        with tempfile.TemporaryDirectory() as temporary:
-            staging = Path(temporary) / "ctx"
-            staging.mkdir()
-            root = nominator._stage_tool_sources(source, staging)
-            return sorted(p.relative_to(root).as_posix() for p in root.rglob("*"))
-
-    def test_only_the_files_the_image_uses_are_staged(self):
-        staged = self.stage(VENDOR)
-        self.assertIn("PINNED.json", staged)
-        self.assertIn("package-lock.json", staged)
-        self.assertIn("tools/cells.cjs", staged)
-        self.assertIn("contracts/single-nominator.fc", staged)
-        self.assertFalse([p for p in staged if p.startswith("node_modules")])
-
-    def test_an_installed_checkout_still_prepares(self):
-        """node_modules holds symlinks; the fingerprint refuses those."""
-        with tempfile.TemporaryDirectory() as temporary:
-            source = Path(temporary) / "vendored"
-            shutil.copytree(
-                VENDOR, source, symlinks=True,
-                ignore=shutil.ignore_patterns("node_modules"),
-            )
-            installed = source / "node_modules" / ".bin"
-            installed.mkdir(parents=True)
-            (installed / "func-js").symlink_to("../somewhere/cli.js")
-            with tempfile.TemporaryDirectory() as context:
-                staging = Path(context) / "ctx"
-                staging.mkdir()
-                root = nominator._stage_tool_sources(source, staging)
-                # The fingerprint is what failed before; it must succeed now.
-                from evernode import storage
-                self.assertRegex(
-                    storage.calculate_directory_fingerprint(root), r"^[0-9a-f]{64}$"
-                )
-
-    def test_a_changed_recipe_is_a_different_image(self):
-        """An image built from an older recipe must not be reused for a newer one."""
-        tags = []
-        with tempfile.TemporaryDirectory() as temporary, patch(
-            "evernode.nominator.work_directory", return_value=Path(temporary)
-        ), patch("evernode.nominator.docker.image_exists", return_value=True):
-            recipe = Path(temporary) / "Dockerfile"
-            for text in ("FROM node:22\n", "FROM node:22\n", "FROM node:24\n"):
-                recipe.write_text(text)
-                tags.append(nominator.build_tools_image(None, None, VENDOR, recipe)[0])
-        self.assertEqual(tags[0], tags[1])
-        self.assertNotEqual(tags[1], tags[2])
-
-    def test_a_directory_that_is_not_the_vendored_source_is_refused_by_name(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            source = Path(temporary) / "empty"
-            source.mkdir()
-            with self.assertRaises(process.OperationError) as caught:
-                self.stage(source)
-            self.assertIn("PINNED.json", str(caught.exception))
 
 
 class ImportRulesTests(unittest.TestCase):

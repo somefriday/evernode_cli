@@ -367,14 +367,11 @@
   }
  },
  "single_nominator": {
-  ".gitignore": "4d56952b0fb13bf8f9b6c13a6d4c34a075bac3af447636a1df4335d7576e2f97",
   "LICENSE": "edca0b2443814574d8bf8b87fe5d8833f9c45d247f393c09703e75578ef50c44",
-  "PINNED.json": "43048b2dd91a4c9e65da119eb647f8c7d9c7c1cc8924f2467d811ace2d051211",
+  "PINNED.json": "faa5251a2e2e27a6739ba26a41a78385a0224d23a11387116cd4f0a0422e3615",
   "contracts/imports/stdlib.fc": "fabe28724c4f627779733715a0ff47b401f59f7f688bc399269f80d244fab0af",
   "contracts/single-nominator.fc": "e1315161f0818d7a1ba795980269e113d78389a13f6660f057715c91e4f95245",
-  "package-lock.json": "59cb551df6019f090491670be0f5bf98077894106c44d8268b1d37c7739923b5",
-  "package.json": "f6500c9f2f257cad1acdfbe82864e5fd32c17ffdf79ec6bf56bb4e579fd6984b",
-  "tools/cells.cjs": "52fd74aa15fdf90844f5373620618859aead10689f636d57735ffed8d406fabc"
+  "tools/cells.cjs": "97361afbaa8e0d44189cacd2609b2187525683866aef098ff5c851823fffb8c2"
  },
  "workchain": {
   "depool": 0,

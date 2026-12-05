@@ -109,6 +109,7 @@ Groups: `host`, `node`, `wallet`, `depool`, `stake`, `nominator`, `election`,
 ## Tests
 
 ```bash
+(cd evernode/compilers/func && npm ci --ignore-scripts)   # the FunC toolchain, for the contract tool tests
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 (cd vote && cargo test --release)   # the vote engine, on the contracts' real code
 ```

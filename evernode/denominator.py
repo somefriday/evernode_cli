@@ -28,15 +28,14 @@ import sys
 import time
 import urllib.parse
 
-from . import configuration, docker, elections, nodes, process, scripts, storage, ui, wallets
+from . import compilers, configuration, docker, elections, nodes, process, scripts, storage, ui, wallets
+from .compilers import func
 
 NANO = 10**9
 UNKNOWN = "unknown"
 WORK_SUBDIRECTORY = "elections/denominator"
 NODE_WORK_DIRECTORY = "/ever-node/elections/denominator"
 SOURCE = configuration.VENDOR_DIRECTORY / "nominator-pool"
-RECIPE = Path(__file__).resolve().parent / "assets" / "pool-tools.Dockerfile"
-TOOL_SOURCES = ("contracts", "tools", "package.json", "package-lock.json", "PINNED.json")
 CYCLE_SCRIPT = "denominator_cycle.sh"
 LABELS = ("A", "B")
 STAGES = ("denominator-prepared", "denominator-deployed", "denominator-verified")
@@ -253,14 +252,7 @@ def _tools(store, config, program, environment=None, timeout=300, image=None):
         require_tools_image(config)
         image = settings(config)["DENOMINATOR_TOOLS_IMAGE"]
     work = work_directory(store, config, create=True)
-    return process.execute_command(
-        [
-            "docker", "run", "--rm", "--network", "none", "-v", f"{work}:/work", "-w", "/opt/nominator",
-            *(part for name, value in (environment or {}).items() for part in ("-e", f"{name}={value}")),
-            image, program,
-        ],
-        timeout=timeout,
-    )
+    return compilers.run(image, program, work, environment, timeout)
 
 
 def read_pool(store, config, address):
@@ -299,43 +291,6 @@ def require_tools_image(config):
 
 # ---- prepare, deploy, verify ------------------------------------------------------------
 
-def _stage_tool_sources(source, staging):
-    root = staging / "src"
-    root.mkdir(parents=True)
-    missing = [name for name in TOOL_SOURCES if not (source / name).exists()]
-    if missing:
-        raise process.OperationError(
-            f"{source} is missing " + ", ".join(missing) + "; it does not look like the vendored nominator-pool source"
-        )
-    for name in TOOL_SOURCES:
-        item = source / name
-        if item.is_dir():
-            shutil.copytree(item, root / name, symlinks=False)
-        else:
-            shutil.copyfile(item, root / name)
-
-
-def build_tools_image(store, config, source, recipe=RECIPE, timeout=1800):
-    """Build the pinned pool tools image, or reuse it: its tag fingerprints the build context."""
-    staging = work_directory(store, config, create=True) / ".tools-build"
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(mode=0o700)
-    try:
-        _stage_tool_sources(source, staging)
-        shutil.copyfile(recipe, staging / "Dockerfile")
-        tag = "local/evernode-pool-tools:" + storage.calculate_directory_fingerprint(staging)[:16]
-        if docker.image_exists(tag):
-            return tag, False
-        process.execute_command(
-            ["docker", "build", "--tag", tag, "--file", str(staging / "Dockerfile"), str(staging)],
-            timeout=timeout,
-        )
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
-    return tag, True
-
-
 def resolve_contract_source(requested=None):
     if requested:
         path = Path(requested).expanduser().absolute()
@@ -351,8 +306,9 @@ def resolve_contract_source(requested=None):
 
 PREPARE_PROGRAM = r"""set -e
 # Addresses start with '-1:', which 'node -e' would read as its own option, so
-# the inline snippets take them from the environment.
-node tools/cells.cjs compile /work/code.boc > /work/compile.json
+# the inline snippets take them from the environment. compile.cjs refuses any code
+# hash but the one PINNED.json pins.
+node compile.cjs . /work/code.boc > /work/compile.json
 rm -f /work/pools.txt
 salt=0
 while [ "$salt" -lt "$POOLS" ]; do
@@ -365,14 +321,14 @@ node -e '
   const fs = require("fs");
   const pinned = require("/opt/nominator/PINNED.json");
   const compiled = JSON.parse(fs.readFileSync("/work/compile.json", "utf8"));
-  if (compiled.codeHash !== pinned.codeHash) throw Error("compiled " + compiled.codeHash + " but pinned " + pinned.codeHash);
   const pools = fs.readFileSync("/work/pools.txt", "utf8").trim().split("\n").map(line => {
     const [salt, address, factory] = line.split(" ");
     return {salt: Number(salt), address, factory};
   });
   fs.writeFileSync("/work/manifest.json", JSON.stringify({
     upstreamRepository: pinned.upstreamRepository, upstreamCommit: pinned.upstreamCommit,
-    codeHash: compiled.codeHash, compiler: pinned.compiler, validator: process.env.VALIDATOR,
+    codeHash: compiled.codeHash, validator: process.env.VALIDATOR,
+    compiler: {"@ton-community/func-js": compiled.compiler, "@ton-community/func-js-bin": compiled.compilerBinary},
     rewardShare: Number(process.env.SHARE), maxStakers: Number(process.env.MAX_STAKERS),
     minValidatorStake: process.env.MIN_VALIDATOR, minStakerStake: process.env.MIN_STAKER,
     deployValueNanotokens: process.env.DEPLOY_VALUE, pools,
@@ -415,26 +371,21 @@ def prepare(store, config, *, source=None, new_contract=False, force=False):
     validator = safe_address(config)
     terms = check_terms(settings(config))
     source = resolve_contract_source(source)
-    tag, built = build_tools_image(store, config, source)
+    tag, built = func.build_image("pool", source)
     work = work_directory(store, config, create=True)
     staging = work / ".prepare"
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(mode=0o700)
     try:
-        result = process.execute_command(
-            [
-                "docker", "run", "--rm", "--network", "none", "-v", f"{staging}:/work",
-                "-e", f"VALIDATOR={validator}",
-                "-e", f"POOLS={int(terms['DENOMINATOR_POOLS'])}",
-                "-e", f"SHARE={int(terms['DENOMINATOR_REWARD_SHARE']) * 100}",
-                "-e", f"MAX_STAKERS={int(terms['DENOMINATOR_MAX_STAKERS'])}",
-                "-e", f"MIN_VALIDATOR={int(terms['DENOMINATOR_MIN_VALIDATOR_STAKE']) * NANO}",
-                "-e", f"MIN_STAKER={int(terms['DENOMINATOR_MIN_STAKER_STAKE']) * NANO}",
-                "-e", f"DEPLOY_VALUE={int(terms['DENOMINATOR_DEPLOY_VALUE'])}",
-                "-w", "/opt/nominator", tag, PREPARE_PROGRAM,
-            ],
-            timeout=600,
-        )
+        result = compilers.run(tag, PREPARE_PROGRAM, staging, {
+            "VALIDATOR": validator,
+            "POOLS": int(terms["DENOMINATOR_POOLS"]),
+            "SHARE": int(terms["DENOMINATOR_REWARD_SHARE"]) * 100,
+            "MAX_STAKERS": int(terms["DENOMINATOR_MAX_STAKERS"]),
+            "MIN_VALIDATOR": int(terms["DENOMINATOR_MIN_VALIDATOR_STAKE"]) * NANO,
+            "MIN_STAKER": int(terms["DENOMINATOR_MIN_STAKER_STAKE"]) * NANO,
+            "DEPLOY_VALUE": int(terms["DENOMINATOR_DEPLOY_VALUE"]),
+        }, timeout=600)
         try:
             manifest = json.loads(result.stdout[result.stdout.index("{"):])
         except (ValueError, IndexError) as exc:

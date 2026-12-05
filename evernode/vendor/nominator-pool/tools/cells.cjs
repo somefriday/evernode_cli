@@ -28,15 +28,6 @@ const OP = {
   updateValidatorSet: 6, newStake: 0x4e73744b, recover: 0x47657424,
 };
 
-async function compile() {
-  const result = await compileFunc({
-    targets: ['contracts/stdlib.fc', 'contracts/pool.fc'],
-    sources: p => fs.readFileSync(path.join(root, p), 'utf8'),
-  });
-  if (result.status !== 'ok') throw Error(result.message);
-  return Cell.fromBase64(result.codeBoc);
-}
-
 const masterchainHash = address => {
   const parsed = Address.parseRaw(address);
   if (parsed.workChain !== -1) throw Error('the validator wallet must be in the masterchain: ' + address);
@@ -117,16 +108,8 @@ const query = value => BigInt(value === undefined ? 0 : value);
 
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
-  if (command === 'compile') {
-    const code = await compile();
-    write(rest[0], code);
-    console.log(JSON.stringify({
-      codeHash: code.hash().toString('hex'),
-      codeHashBase64: code.hash().toString('base64'),
-      compiler: require('@ton-community/func-js/package.json').version,
-      compilerBinary: require('@ton-community/func-js-bin/package.json').version,
-    }));
-  } else if (command === 'address' || command === 'init') {
+  // The contract itself is compiled by the shared toolchain's compile.cjs.
+  if (command === 'address' || command === 'init') {
     // CODE VALIDATOR SHARE MAX_STAKERS MIN_VALIDATOR MIN_STAKER SALT [OUT]
     const [codeFile, validator, share, maxStakers, minValidator, minStaker, salt, out] = rest;
     const init = {code: read(codeFile), data: poolData(validator, share, maxStakers, minValidator, minStaker, salt)};

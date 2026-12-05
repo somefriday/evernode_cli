@@ -53,7 +53,7 @@ defined in [state.md](state.md).
 | synchronized          | A node at the head of the chain: both lags within the limit.                             |
 | tick                  | The message that makes a DePool move its rounds and enter the open election. `vote tick` is something else: cron's start of the vote passes. |
 | token                 | The network's coin, EVER on mainnet.                                                     |
-| tools image           | The Docker image that compiles the nominator contract and builds its messages.           |
+| tools image           | The Docker image of one contract: the pinned compiler, the contract and its tools.       |
 | validator set         | The validators of one round. Config param 34 is the current set, 36 the next.            |
 | validator type        | How a node stakes: `depool`, `solo` or `nominator`.                                      |
 | vote engine           | `evernode-vote`, the program that checks, pays for and casts config votes.               |

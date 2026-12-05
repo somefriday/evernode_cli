@@ -28,15 +28,6 @@ const roleData = (owner, validator) => beginCell()
   .storeAddress(Address.parse(validator))
   .endCell();
 
-async function compile(sources) {
-  const result = await compileFunc({
-    targets: sources,
-    sources: p => fs.readFileSync(path.join(root, p), 'utf8'),
-  });
-  if (result.status !== 'ok') throw Error(result.message);
-  return Cell.fromBase64(result.codeBoc);
-}
-
 // The deployer exists because a wallet's ordinary transfer cannot carry a
 // StateInit. Its data holds one prepared message and its code can only send
 // that message and delete itself, so anyone may trigger the deployment and
@@ -50,19 +41,8 @@ const FACTORY_SOURCE =
 
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
-  if (command === 'compile') {
-    const code = await compile([
-      'contracts/imports/stdlib.fc',
-      'contracts/single-nominator.fc',
-    ]);
-    write(rest[0], code);
-    console.log(JSON.stringify({
-      codeHash: code.hash().toString('hex'),
-      codeHashBase64: code.hash().toString('base64'),
-      compiler: require('@ton-community/func-js/package.json').version,
-      compilerBinary: require('@ton-community/func-js-bin/package.json').version,
-    }));
-  } else if (command === 'address') {
+  // The contract itself is compiled by the shared toolchain's compile.cjs.
+  if (command === 'address') {
     // Derive the account without writing anything, for verification.
     const code = read(rest[0]);
     console.log(contractAddress(-1, {

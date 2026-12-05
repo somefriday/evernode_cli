@@ -2,8 +2,8 @@
 
 A denominator validator stakes through one or two TON nominator-pool contracts that stakers deposit
 into. Code: `evernode/denominator.py`, the kit's `scripts/denominator_cycle.sh` and the pool tools
-in `evernode/vendor/nominator-pool/tools/cells.cjs`, run in the image `assets/pool-tools.Dockerfile`
-builds.
+in `evernode/vendor/nominator-pool/tools/cells.cjs`, run in the pool's tools image, which
+`evernode/compilers/func` builds.
 
 ## The contract facts the logic relies on
 
@@ -50,9 +50,10 @@ Code: `denominator.handle_action`.
 
 **Logic**:
 
-1. Prepare builds the tools image, tagged by a fingerprint of its sources, and runs
-   `PREPARE_PROGRAM` in it. The program compiles the contract, compares it with the pinned hash,
-   then builds for each pool its StateInit, its address and a one-shot deployer with its trigger.
+1. Prepare builds the tools image, tagged by a fingerprint of everything it is built from, and runs
+   `PREPARE_PROGRAM` in it. The program compiles the contract with `compile.cjs`, which refuses any
+   hash but the pinned one, then builds for each pool its StateInit, its address and a one-shot
+   deployer with its trigger.
 2. Prepare refuses addresses that differ from deployed pools' unless `--new-contract`.
 3. Prepare reads each recorded pool the new addresses drop (`_check_dropped_pools`) on a
    synchronized node (`scripts.require_node_console`), with the recorded tools image. It reads the

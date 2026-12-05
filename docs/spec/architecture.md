@@ -41,12 +41,13 @@ cron
 | --------------------- | -------------------------------------------- | ---------------------------------------------------------------------------- |
 | evernode              | `evernode/*.py`, entry `cli.main`            | Every command. Owns the node records, the locks and the schedules.           |
 | Election kit          | `evernode/vendor/ever-validator/`            | Bash scripts, configs and contract files. Copied into each node's directory. |
-| Nominator source      | `evernode/vendor/single-nominator/`          | The contract, its build tool `tools/cells.cjs` and the pinned code hash.     |
+| Nominator source      | `evernode/vendor/single-nominator/`          | The contract, its tool `tools/cells.cjs` and the pinned code hash.           |
 | Pool source           | `evernode/vendor/nominator-pool/`            | The pool contract, its tool `tools/cells.cjs` and the pinned code hash.      |
 | Vote engine           | `vote/` (Rust), binary `evernode-vote`       | Checks, pays for and casts config votes. Built by `host setup`.              |
 | Node image            | `evernode/assets/ever-node.Dockerfile`       | ever-node, console, keygen and ever-cli, built from source.                  |
-| Nominator tools image | `evernode/assets/nominator-tools.Dockerfile` | Node.js with the contract compiler. Built by `nominator prepare`.            |
-| Pool tools image      | `evernode/assets/pool-tools.Dockerfile`      | Node.js with the pool compiler. Built by `denominator prepare`.              |
+| Compilers             | `evernode/compilers/`                        | Builds each contract's tools image and runs its tools. FunC only.            |
+| FunC toolchain        | `evernode/compilers/func/`                   | Versions in `package.json` and its lockfile, `compile.cjs`, the recipe.      |
+| Tools image           | `evernode/compilers/func/Dockerfile`         | One per contract. Built by `nominator prepare` and `denominator prepare`.    |
 
 evernode has no Python dependency outside the standard library.
 
@@ -93,7 +94,7 @@ the logic evernode relies on:
 | Kit scripts started by evernode or by cron   | on the host, as root, in `nodes/NAME/scripts/`                   |
 | `init_scripts/R_gen_init_configs.sh`         | once, in a one-off container named `evernode-init-NAME`          |
 | console, ever-cli, keygen                    | in the node container, through `docker exec`                     |
-| `tools/cells.cjs`                            | in a one-off container from the tools image, with no network     |
+| `tools/cells.cjs`, `compile.cjs`             | in a one-off container from the tools image, with no network     |
 | `evernode-vote`                              | on the host, started by evernode                                 |
 
 A kit script on the host and a binary in the container see the same file under two paths:

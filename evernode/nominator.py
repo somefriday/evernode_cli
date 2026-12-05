@@ -28,7 +28,8 @@ import sys
 import time
 import urllib.parse
 
-from . import configuration, docker, process, storage
+from . import compilers, configuration, docker, process, storage
+from .compilers import func
 
 NANO = 10**9
 UNKNOWN = "unknown"
@@ -85,12 +86,11 @@ def hot_wallet_address(config):
 
 
 def _run_tools(store, config, program, timeout=300, environment=None):
-    """Run a shell program inside the pinned contract-tool image.
+    """Run a shell program in this node's contract image, on its nominator directory.
 
-    The tools need Node.js; a validator host should not. They see only this
-    node's nominator directory - no key is mounted, because nothing in the
-    image signs: the Safe signs through the kit's scripts and the node's
-    console broadcasts.
+    The tools need Node.js; a validator host should not. compilers.run gives them
+    this node's nominator directory and nothing else: no key, no network. The Safe
+    signs through the kit's scripts and the node's console broadcasts.
     """
     image = config.get("nominator_tools_image")
     if not image:
@@ -99,27 +99,7 @@ def _run_tools(store, config, program, timeout=300, environment=None):
             f"nominator prepare -n {config['name']}"
         )
     work = work_directory(store, config, create=True)
-    return process.execute_command(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "--network",
-            "none",
-            "-v",
-            f"{work}:/work",
-            "-w",
-            "/opt/nominator",
-            *(
-                part
-                for name, value in (environment or {}).items()
-                for part in ("-e", f"{name}={value}")
-            ),
-            image,
-            program,
-        ],
-        timeout=timeout,
-    )
+    return compilers.run(image, program, work, environment, timeout)
 
 
 def _console(config, command, timeout=60):
@@ -208,7 +188,8 @@ PREPARE_PROGRAM = r"""set -e
 # passes a '-1:' argument through, but 'node -e' reads it as one of node's own
 # options, so the inline snippets below take their addresses from the
 # environment instead of from argv.
-node tools/cells.cjs compile /work/code.boc > /work/compile.json
+# compile.cjs refuses any code hash but the one PINNED.json pins.
+node compile.cjs . /work/code.boc > /work/compile.json
 # Assigned, then exported: "export VAR=$(...)" takes export's status, so set -e
 # would let a failed step through and save an empty address.
 POOL=$(node tools/cells.cjs init /work/code.boc "$OWNER" "$VALIDATOR" /work/init.boc)
@@ -218,14 +199,11 @@ node -e '
   const fs = require("fs");
   const pinned = require("/opt/nominator/PINNED.json");
   const compiled = JSON.parse(fs.readFileSync("/work/compile.json", "utf8"));
-  if (compiled.codeHash !== pinned.codeHash) {
-    throw Error("compiled " + compiled.codeHash + " but pinned " + pinned.codeHash);
-  }
   fs.writeFileSync("/work/manifest.json", JSON.stringify({
     upstreamRepository: pinned.upstreamRepository,
     upstreamCommit: pinned.upstreamCommit,
     upstreamVersion: pinned.upstreamVersion,
-    compiler: pinned.compiler,
+    compiler: {"@ton-community/func-js": compiled.compiler, "@ton-community/func-js-bin": compiled.compilerBinary},
     codeHash: compiled.codeHash,
     codeHashBase64: compiled.codeHashBase64,
     owner: process.env.OWNER,
@@ -238,76 +216,6 @@ node -e '
 '
 cat /work/manifest.json
 """
-
-
-# What the image is built from. Everything else in a vendored checkout -
-# installed packages, build output, a developer's scratch files - is not in
-# the image and must not decide its identity.
-TOOL_SOURCES = ("contracts", "tools", "package.json", "package-lock.json", "PINNED.json")
-
-
-def _stage_tool_sources(source, staging):
-    """Copy exactly the files the image is built from into a build context.
-
-    A vendored checkout that has had 'npm install' run in it holds symlinks
-    and hundreds of megabytes that the image does not use: the compiler comes
-    from the lockfile inside the build. Copying the directory wholesale made
-    preparation fail on those symlinks, and would have rebuilt the image
-    whenever an unrelated file next to it changed.
-    """
-    root = staging / "src"
-    root.mkdir(parents=True)
-    missing = [name for name in TOOL_SOURCES if not (source / name).exists()]
-    if missing:
-        raise process.OperationError(
-            f"{source} is missing " + ", ".join(missing) + "; it does not look "
-            "like the vendored single-nominator source"
-        )
-    for name in TOOL_SOURCES:
-        item = source / name
-        if item.is_dir():
-            shutil.copytree(item, root / name, symlinks=False)
-        else:
-            shutil.copyfile(item, root / name)
-    return root
-
-
-def build_tools_image(store, config, source, recipe, timeout=1800):
-    """Build the pinned contract-tool image, or reuse the one already built.
-
-    The tag is a fingerprint of the whole build context, recipe included, so
-    an image built from different vendored sources or a changed recipe is a
-    different image rather than the same tag with different bytes. The build
-    itself fails if the contract does not compile to its recorded code hash,
-    so a usable image is evidence that the bytecode is the reviewed one.
-    """
-    staging = work_directory(store, config, create=True) / ".tools-build"
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(mode=0o700)
-    try:
-        _stage_tool_sources(source, staging)
-        shutil.copyfile(recipe, staging / "Dockerfile")
-        tag = "local/evernode-nominator-tools:" + storage.calculate_directory_fingerprint(
-            staging
-        )[:16]
-        if docker.image_exists(tag):
-            return tag, False
-        process.execute_command(
-            [
-                "docker",
-                "build",
-                "--tag",
-                tag,
-                "--file",
-                str(staging / "Dockerfile"),
-                str(staging),
-            ],
-            timeout=timeout,
-        )
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
-    return tag, True
 
 
 def resolve_contract_source(config, requested=None):
@@ -363,7 +271,7 @@ def require_tools_image(config):
 CONTRACT_STAGES = ("nominator-deployed", "nominator-verified", "ready-for-elections")
 
 
-def prepare(store, config, *, source, recipe, new_contract=False):
+def prepare(store, config, *, source, new_contract=False):
     """Compile the contract and derive the address it will have.
 
     Nothing here reaches the chain or spends anything: it establishes which
@@ -384,7 +292,7 @@ def prepare(store, config, *, source, recipe, new_contract=False):
         )
     settings = _settings(config)
     source = resolve_contract_source(config, source)
-    tag, built = build_tools_image(store, config, source, recipe)
+    tag, built = func.build_image("nominator", source)
     config["nominator_tools_image"] = tag
     # The copy installed with evernode is found again by default; its path
     # would go stale with the next upgrade or a rebuilt virtual environment.
@@ -401,26 +309,11 @@ def prepare(store, config, *, source, recipe, new_contract=False):
     staging.mkdir(mode=0o700)
     try:
         deploy_value = str(settings["NOMINATOR_DEPLOY_VALUE"])
-        result = process.execute_command(
-            [
-                "docker",
-                "run",
-                "--rm",
-                "--network",
-                "none",
-                "-v",
-                f"{staging}:/work",
-                "-e",
-                f"OWNER={owner}",
-                "-e",
-                f"VALIDATOR={validator}",
-                "-e",
-                f"DEPLOY_VALUE={deploy_value}",
-                "-w",
-                "/opt/nominator",
-                tag,
-                PREPARE_PROGRAM,
-            ],
+        result = compilers.run(
+            tag,
+            PREPARE_PROGRAM,
+            staging,
+            {"OWNER": owner, "VALIDATOR": validator, "DEPLOY_VALUE": deploy_value},
             timeout=600,
         )
         try:

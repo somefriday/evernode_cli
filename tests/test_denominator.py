@@ -38,6 +38,9 @@ ROOT = Path(__file__).resolve().parents[1]
 KIT = ROOT / "evernode" / "vendor" / "ever-validator" / "scripts"
 POOL_SOURCE = ROOT / "evernode" / "vendor" / "nominator-pool"
 PINNED = json.loads((POOL_SOURCE / "PINNED.json").read_text())
+FUNC = ROOT / "evernode" / "compilers" / "func"
+# The pool tool runs from its own folder and finds the toolchain's packages here.
+NODE_ENV = dict(os.environ, NODE_PATH=str(FUNC / "node_modules"))
 NANO = 10**9
 
 SAFE = "-1:" + "a" * 64
@@ -231,7 +234,7 @@ class TypeCoverageTests(unittest.TestCase):
 
     def test_prepare_refuses_terms_outside_the_safe_range_before_anything_is_built(self):
         for terms in ({"DENOMINATOR_POOLS": 3}, {"DENOMINATOR_MAX_STAKERS": 41}):
-            with self.subTest(terms=terms), patch.object(denominator, "build_tools_image") as build:
+            with self.subTest(terms=terms), patch("evernode.compilers.func.build_image") as build:
                 with self.assertRaises(process.OperationError):
                     denominator.prepare(None, pool_config(stage="wallet-deployed", **terms))
                 build.assert_not_called()
@@ -379,7 +382,7 @@ class PrepareTests(unittest.TestCase):
             return answer
 
         with (
-            patch.object(denominator, "build_tools_image", return_value=("local/evernode-pool-tools:new", True)),
+            patch("evernode.compilers.func.build_image", return_value=("local/evernode-pool-tools:new", True)),
             patch("evernode.process.execute_command", side_effect=compile_pools),
             patch.object(elections, "hold_election_lock", side_effect=lock),
             patch.object(denominator, "_account", side_effect=account),
@@ -1120,17 +1123,20 @@ class ScheduleGateTests(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    (POOL_SOURCE / "node_modules").is_dir() and shutil.which("node"),
-    "the vendored pool tools are not installed in this checkout",
+    (FUNC / "node_modules").is_dir() and shutil.which("node"),
+    "the FunC toolchain is not installed in this checkout (npm ci in evernode/compilers/func)",
 )
 class PoolToolTests(unittest.TestCase):
-    """The pool tool, run directly: the image runs the same file."""
+    """The pool tool and the toolchain's compile.cjs, run directly: the image runs the same files."""
 
     @classmethod
     def setUpClass(cls):
         cls.work = Path(tempfile.mkdtemp())
         cls.code = cls.work / "code.boc"
-        cls.compiled = json.loads(cls.tool("compile", str(cls.code)))
+        cls.compiled = json.loads(subprocess.run(
+            ["node", str(FUNC / "compile.cjs"), str(POOL_SOURCE), str(cls.code)],
+            capture_output=True, text=True, timeout=300, check=True,
+        ).stdout)
 
     @classmethod
     def tearDownClass(cls):
@@ -1138,7 +1144,7 @@ class PoolToolTests(unittest.TestCase):
 
     @classmethod
     def tool(cls, *arguments, check=True):
-        result = subprocess.run(["node", "tools/cells.cjs", *arguments], cwd=POOL_SOURCE,
+        result = subprocess.run(["node", "tools/cells.cjs", *arguments], cwd=POOL_SOURCE, env=NODE_ENV,
                                 capture_output=True, text=True, timeout=300)
         if check and result.returncode:
             raise AssertionError(result.stderr.strip() or result.stdout.strip())
@@ -1150,7 +1156,7 @@ class PoolToolTests(unittest.TestCase):
         where 'node -e' cannot take them for options."""
         return json.loads(subprocess.run(
             ["node", "-e", program, *arguments], cwd=POOL_SOURCE, capture_output=True, text=True,
-            timeout=300, check=True, env=dict(os.environ, **environment),
+            timeout=300, check=True, env=dict(NODE_ENV, **environment),
         ).stdout)
 
     def address(self, salt, validator=SAFE, out=None):
@@ -1168,7 +1174,9 @@ class PoolToolTests(unittest.TestCase):
     def test_the_contract_compiles_to_the_pinned_hash(self):
         self.assertEqual(self.compiled["codeHash"], PINNED["codeHash"])
         self.assertEqual(self.compiled["codeHashBase64"], PINNED["codeHashBase64"])
-        self.assertEqual(self.compiled["compiler"], PINNED["compiler"]["@ton-community/func-js"])
+        toolchain = json.loads((FUNC / "package.json").read_text())["dependencies"]
+        self.assertEqual((self.compiled["compiler"], self.compiled["compilerBinary"]),
+                         (toolchain["@ton-community/func-js"], toolchain["@ton-community/func-js-bin"]))
 
     def test_the_sources_are_upstreams_unchanged(self):
         import hashlib

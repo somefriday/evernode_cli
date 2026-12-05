@@ -1,7 +1,6 @@
 """Named Safe wallet and DePool setup stages for synchronized nodes."""
 
 import contextlib
-from pathlib import Path
 import sys
 
 from . import configuration, denominator, elections, nominator, nodes, process, scripts, stake, ui, wallets
@@ -363,9 +362,6 @@ def handle_setup_action(store, args):
                 config,
                 source=args.contract_source,
                 new_contract=args.new_contract,
-                recipe=Path(__file__).resolve().parent
-                / "assets"
-                / "nominator-tools.Dockerfile",
             )
         elif action == ("nominator", "deploy"):
             result_config, result = nominator.deploy(store, config)

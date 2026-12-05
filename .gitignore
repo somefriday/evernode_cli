@@ -4,6 +4,8 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+# Packages a local 'npm ci' installs, for the contract tools' tests.
+node_modules/
 
 # Local working notes and run evidence; not part of the project.
 local_network.md
