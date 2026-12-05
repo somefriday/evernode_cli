@@ -649,7 +649,8 @@ def build_vote_option_parser():
         add_help=False,
         allow_abbrev=False,
         description="Options evernode adds to evernode-vote's own, which follow; "
-        "evernode passes --net itself.",
+        "evernode passes --net itself. --elector-code pinned is the elector evernode "
+        "ships, compiled in its tools image (needs Docker).",
     )
     keys = p.add_mutually_exclusive_group()
     keys.add_argument(

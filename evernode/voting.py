@@ -17,9 +17,12 @@ round from cron and records each vote. Every payment goes through propose,
 which shows the price and asks first.
 
 Without -n or --all this is evernode-vote itself: no root, no node and no
-Docker, only an endpoint and the keys named on the command line.
+Docker, only an endpoint and the keys named on the command line. The one
+exception is --elector-code pinned, which compiles the elector evernode ships
+in its tools image.
 """
 
+import contextlib
 import getpass
 import json
 import os
@@ -30,7 +33,8 @@ import subprocess
 import sys
 import tempfile
 
-from . import arguments, configuration, elections, process, storage, wallets
+from . import arguments, compilers, configuration, elections, process, storage, wallets
+from .compilers import func
 
 ENGINE = "evernode-vote"
 # The engine release this module speaks to; vote/Cargo.toml has the same version.
@@ -48,6 +52,9 @@ REFUSED_OPTIONS = {
     "--secret": "secrets are never accepted as command arguments",
     "--lock": "evernode names the lock itself: the node's election lock, for --pay-from-safe",
 }
+# --elector-code pinned: the elector evernode ships, compiled from vendor/elector.
+PINNED = "pinned"
+ELECTOR_SOURCE = configuration.VENDOR_DIRECTORY / "elector"
 
 
 def handle_vote(args):
@@ -119,12 +126,46 @@ def handle_vote(args):
             "--control FILE. Managed nodes vote through join"
         )
     engine = find_engine()
-    if paying:
-        return pay_and_propose(engine, rest, net, store, options)
-    code = run_engine(engine, args.command, rest, net)
+    with contextlib.ExitStack() as cleanup:
+        rest = pinned_elector_code(rest, cleanup)
+        if paying:
+            return pay_and_propose(engine, rest, net, store, options)
+        code = run_engine(engine, args.command, rest, net)
     if args.command == "status" and code == 0 and os.geteuid() == 0:
         vote_schedule.print_status(args.state_dir)
     return code
+
+
+def pinned_elector_code(rest, cleanup):
+    """REST with `--elector-code pinned` replaced by @FILE: the elector evernode ships, compiled now.
+
+    The elector's tools image builds only if the source compiles to the code hash
+    in its PINNED.json, and compile.cjs refuses any other hash; the hash it reports
+    is checked against the pin once more here. The code is written to a temporary
+    directory, which CLEANUP removes when the engine has ended.
+    """
+    values = [i + 1 for i, item in enumerate(rest[:-1]) if item == "--elector-code" and rest[i + 1] == PINNED]
+    joined = [i for i, item in enumerate(rest) if item == f"--elector-code={PINNED}"]
+    if not values and not joined:
+        return rest
+    pin = json.loads((ELECTOR_SOURCE / "PINNED.json").read_text())["codeHash"]
+    print(f"elector code: evernode's pinned build {pin}, compiled in its tools image", file=sys.stderr)
+    directory = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="evernode-elector-")))
+    tag, _ = func.build_image("elector", ELECTOR_SOURCE)
+    result = compilers.run(tag, "node compile.cjs . /work/elector.boc", directory)
+    try:
+        compiled = json.loads(result.stdout.strip().splitlines()[-1])["codeHash"]
+    except (ValueError, IndexError, KeyError, TypeError):
+        compiled = None
+    if compiled != pin or not (directory / "elector.boc").is_file():
+        raise process.OperationError(f"The pinned elector compiled to {compiled}, not to {pin}")
+    code = f"@{directory / 'elector.boc'}"
+    rest = list(rest)
+    for i in values:
+        rest[i] = code
+    for i in joined:
+        rest[i] = f"--elector-code={code}"
+    return rest
 
 
 def managed_vote_refusal(command, options, rest):

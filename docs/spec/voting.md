@@ -24,6 +24,7 @@ Code: `voting.handle_vote`, `voting.run_engine`.
 
 - The engine in the version evernode names ([VOTE-5](properties.md#vote-5)).
 - Root, only when a managed node's keys are used (`-n`, `--all`) or for the schedule commands.
+- Docker, only for `--elector-code pinned`.
 
 **Logic**
 
@@ -47,9 +48,13 @@ Code: `voting.handle_vote`, `voting.run_engine`.
    - `--all` passes over a removed node and a node with no key ring yet. If none is left, it is
      an error.
    - A `--keyring` or `--control` file must not be readable by other users.
-8. Start the engine with `--net /dev/fd/N` and write the description into that pipe
+8. Replace `--elector-code pinned` with the elector evernode ships (`voting.pinned_elector_code`):
+   build its tools image from `evernode/vendor/elector` (`compilers.func.build_image`), compile it
+   there with `compile.cjs`, and refuse a code hash other than its `PINNED.json`'s. The engine gets
+   the code as `@FILE`, in a temporary directory that is removed when the engine ends.
+9. Start the engine with `--net /dev/fd/N` and write the description into that pipe
    ([SEC-4](properties.md#sec-4)).
-9. The engine prints to the operator's terminal. Its exit code is evernode's.
+10. The engine prints to the operator's terminal. Its exit code is evernode's.
 
 `vote status` run as root adds the proposals joined on this host.
 

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -148,6 +149,57 @@ class VoteGroupTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn(message, err)
         self.assertEqual(self.calls(), [])
+
+    def pinned_compile(self, code_hash=None):
+        """compilers.run as the elector's image runs compile.cjs: it writes the code into /work."""
+        pin = json.loads((voting.ELECTOR_SOURCE / "PINNED.json").read_text())["codeHash"]
+
+        def run(image, program, work, environment=None, timeout=300):
+            self.assertEqual((image, program), ("local/evernode-elector-tools:x", "node compile.cjs . /work/elector.boc"))
+            (Path(work) / "elector.boc").write_bytes(b"code")
+            return subprocess.CompletedProcess([], 0, json.dumps({"codeHash": code_hash or pin}) + "\n", "")
+        return run
+
+    def test_pinned_elector_code_is_the_shipped_elector_compiled_in_its_image(self):
+        files = []
+        real = voting.run_engine
+
+        def engine(path, command, rest, net=None):
+            # The engine reads the code while it runs; it is gone once the engine has ended.
+            current = [Path(item.split("@", 1)[1]) for item in rest if "@" in item]
+            self.assertTrue(current and all(item.is_file() for item in current))
+            files.extend(current)
+            return real(path, command, rest, net)
+
+        for form in (["--elector-code", "pinned"], ["--elector-code=pinned"]):
+            with self.subTest(form=form), \
+                    patch("evernode.compilers.func.build_image", return_value=("local/evernode-elector-tools:x", True)) as build, \
+                    patch("evernode.compilers.run", side_effect=self.pinned_compile()), \
+                    patch("evernode.voting.run_engine", side_effect=engine):
+                code, err = self.vote("simulate", "--endpoint", "http://gql/graphql", *form, "--force")
+                self.assertEqual(code, 0, err)
+                build.assert_called_once_with("elector", voting.ELECTOR_SOURCE)
+                self.assertIn("pinned build", err)
+        first, second = self.calls()
+        self.assertEqual(first["argv"][3:], ["--elector-code", f"@{files[0]}", "--force"])
+        self.assertEqual(second["argv"][3:], [f"--elector-code=@{files[1]}", "--force"])
+        self.assertEqual([item.name for item in files], ["elector.boc", "elector.boc"])
+        self.assertFalse(any(item.exists() or item.parent.exists() for item in files))
+
+    def test_a_pinned_elector_with_another_hash_never_reaches_the_engine(self):
+        with patch("evernode.compilers.func.build_image", return_value=("local/evernode-elector-tools:x", False)), \
+                patch("evernode.compilers.run", side_effect=self.pinned_compile("0" * 64)):
+            code, err = self.vote("propose", "--endpoint", "http://gql/graphql", "--elector-code", "pinned",
+                                  "--force", "--dry-run")
+        self.assertEqual(code, 1)
+        self.assertIn("compiled to " + "0" * 64, err)
+        self.assertEqual(self.calls(), [])
+
+    def test_elector_code_from_a_file_needs_no_image(self):
+        with patch("evernode.compilers.func.build_image") as build:
+            self.vote("simulate", "--endpoint", "http://gql/graphql", "--elector-code", "@code.boc", "--force")
+        build.assert_not_called()
+        self.assertEqual(self.calls()[0]["argv"][3:], ["--elector-code", "@code.boc", "--force"])
 
     def test_the_endpoint_is_the_flag_else_mainnets_public_one(self):
         cases = [

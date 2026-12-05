@@ -122,7 +122,20 @@ sudo evernode vote join -n validator01 --proposal HASH
 ```
 
 For the elector, use `--elector-code`; `simulate` shows whether the elector
-accepts the new code.
+accepts the new code. `--elector-code pinned` is the elector evernode ships,
+compiled in its tools image (Docker is needed):
+
+```bash
+evernode vote simulate --elector-code pinned --force
+evernode vote propose --from payer.json --elector-code pinned --force
+```
+
+Its code hash is `2dfaa64c33cb99234a616faf4bfdbc7c13ee2e7526a55f4f2294e365cc7808f2`:
+TON's elector at TON commit `99143587` with three changes Everscale's elector
+has, listed at the top of the source. The source, TON's licence and its notice
+are in
+[evernode/vendor/elector](https://github.com/somefriday/evernode_cli/tree/010bc8810832f9c27a971e8327e2fa6d8b341f1b/evernode/vendor/elector).
+A proposal with this code hash carries the code built from that source.
 
 ## Vote from another machine
 
