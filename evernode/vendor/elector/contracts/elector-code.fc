@@ -1,3 +1,5 @@
+;; Changed for Everscale on 2026-12-06: TON's crypto/smartcont/elector-code.fc (ton-blockchain/ton 99143587)
+;; with three changes, to process_new_stake, parse_complaint_prices and unpack_validator_descr.
 ;; Elector smartcontract
 
 ;; cur_elect credits past_elections grams active_id active_hash
@@ -100,7 +102,7 @@ builder pack_complaint(int validator_pubkey, cell description, int created_at, i
 }
 
 ;; complaint_prices#1a deposit:Grams bit_price:Grams cell_price:Grams = ComplaintPricing;
-(int, int, int) parse_complaint_prices(cell info) inline {
+(int, int, int) parse_complaint_prices(cell info) inline_ref {
   var cs = info.begin_parse();
   throw_unless(9, cs~load_uint(8) == 0x1a);
   var res = (cs~load_grams(), cs~load_grams(), cs~load_grams());
@@ -141,7 +143,7 @@ builder pack_complaint(int validator_pubkey, cell description, int created_at, i
   return (value, total_weight);
 }
 
-(int, int) unpack_validator_descr(slice cs) inline {
+(int, int) unpack_validator_descr(slice cs) inline_ref {
   ;; ed25519_pubkey#8e81278a pubkey:bits256 = SigPubKey;
   ;; validator#53 public_key:SigPubKey weight:uint64 = ValidatorDescr;
   ;; validator_addr#73 public_key:SigPubKey weight:uint64 adnl_addr:bits256 = ValidatorDescr;
@@ -209,8 +211,13 @@ _ ~credit_to(credits, addr, amount) inline_ref {
   var stake_at = cs~load_uint(32);
   var max_factor = cs~load_uint(32);
   var adnl_addr = cs~load_uint(256);
-  var signature = cs~load_ref().begin_parse().preload_bits(512);
+  var signature = cs~load_ref().begin_parse();
   cs.end_parse();
+  if (signature.slice_bits() != 512) {
+    ;; malformed signature, return stake
+    return return_stake(s_addr, query_id, 1);
+  }
+  signature = signature.preload_bits(512);
   ifnot (check_data_signature(begin_cell()
       .store_uint(0x654c5074, 32)
       .store_uint(stake_at, 32)
