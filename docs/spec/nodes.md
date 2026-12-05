@@ -438,6 +438,51 @@ The node's kit copy equals its source ([STATE-4](properties.md#state-4)). Keys, 
   Run the command again.
 - With several nodes a node that fails is reported and the rest continue; the exit code is 1.
 
+## Change a node's memory ceilings
+
+Command: [`node memory`](../node/memory.md). Code: `cli.handle_node_memory`,
+`node_memory.show`, `node_memory.change`.
+
+**Requires**
+
+- Without `--memory` and `--memory-swap`: nothing. The command prints the record's ceilings and
+  the container's `HostConfig.Memory` and `HostConfig.MemorySwap`, and changes nothing.
+- A change holds the node lock ([LOCK-1](properties.md#lock-1)).
+- Each ceiling given is a whole number with `M` or `G` (`configuration.MEMORY_PATTERN`).
+
+**Logic**
+
+1. Take each ceiling missing from the flags from the record. The memory plus swap ceiling is
+   `memory_swap` from the record, or else twice the memory (`node_memory.default_swap`), Docker's
+   default for a container given none.
+2. Refuse a memory plus swap ceiling below the memory ceiling.
+3. Look at the node container. One that has the name without the label is refused
+   ([SEC-5](properties.md#sec-5)).
+4. If the container runs and the new memory ceiling is below its `HostConfig.Memory`, refuse: the
+   kernel kills a container that uses more than its ceiling.
+5. If the container exists, running or not, run `docker update --memory M --memory-swap S` on it.
+   Both go together, because Docker refuses a memory ceiling above the swap ceiling it has.
+6. Save `memory`, and `memory_swap` if it was given now or was saved before.
+
+`compose.json` is not written. It is written again at the next start of the stopped node
+([Start a node](#start-a-node), step 3), from the record. Written under a running node, it would
+make the `compose up` of a later start recreate the container. The node service gets
+`memswap_limit` only from a record that has `memory_swap`, so a node never changed by this
+command keeps the definition it had.
+
+**Result**
+
+The record holds the ceilings. A running container has them at once and keeps running. A stopped
+container has them when it starts again; a missing one gets them when `node start` creates it.
+
+**On failure**
+
+- A refusal in steps 2 to 4 changes nothing.
+- A failed `docker update` leaves the container and the record as they were.
+- A failure to save after `docker update` leaves the container with the new ceilings and the
+  record with the old ones. The next start of a stopped node applies the record's. Run the command
+  again.
+
 ## Other node commands
 
 | Command                                  | What it does                                                         |

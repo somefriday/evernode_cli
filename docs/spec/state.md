@@ -17,7 +17,8 @@ every save ([STATE-1](properties.md#state-1)).
 | `compose_project`                   | `evernode-NAME`                                      | `node create`                  |
 | `network`                           | `main` or `devnet`                                   | `node create`                  |
 | `ip`                                | the node's public IPv4                               | `node create`                  |
-| `memory`                            | a number with `M` or `G`                             | `node create`                  |
+| `memory`                            | a number with `M` or `G`                             | `node create`, `node memory`   |
+| `memory_swap`                       | memory plus swap, a number with `M` or `G`, not below `memory`; absent: twice `memory` | `node memory` |
 | `adnl_port`, `metrics_port`         | 1024 to 65535                                        | `node create`                  |
 | `image`, `image_id`                 | the image tag and its `sha256:` id                   | `node create`, `node update`   |
 | `image_rollback`                    | the image a `node update` replaced                   | `node update`                  |

@@ -98,6 +98,18 @@ sudo evernode election start -n validator01
 
 If the node does not synchronize on the new image, wait with `node sync --wait`, read `node logs --component stderr`, and go back with `sudo evernode node update -n validator01 --rollback`.
 
+**Change a node's memory ceiling.** A higher ceiling applies to a running node at once. A lower one waits until the node is stopped.
+
+```bash
+sudo evernode node memory -n validator01 --memory 64G   # higher: applied now, no restart
+sudo evernode election stop -n validator01              # lower: no new bids; a stake already placed stays
+sudo evernode node status -n validator01                # wait until it is outside the current and next set
+sudo evernode node stop -n validator01
+sudo evernode node memory -n validator01 --memory 32G
+sudo evernode node start -n validator01                 # rebuilds the container with the new ceilings
+sudo evernode election start -n validator01
+```
+
 **Seed a new node's database from another node on this host.** The source is synchronized and outside both validator sets; neither node has a schedule installed.
 
 ```bash
@@ -179,6 +191,7 @@ A pending Safe transaction to the elector, the DePool or the nominator contract 
 | [`node log-level`](node/log-level.md)       | Show or switch how much a node logs.                                   |
 | [`node sync`](node/sync.md)                 | Report whether a node is synchronized, or wait until it is.            |
 | [`node resources`](node/resources.md)       | Show CPU, memory, I/O and disk use.                                    |
+| [`node memory`](node/memory.md)             | Show or change the memory and swap ceilings of the node's container.   |
 | [`node lsync`](node/lsync.md)               | Seed an unsynchronized node's database from another node on this host. |
 | [`node sync-scripts`](node/sync-scripts.md) | Refresh a node's saved scripts, configs and contracts from its source. |
 | [`node update`](node/update.md)             | Switch a node to another managed image, or back.                       |

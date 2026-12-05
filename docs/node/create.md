@@ -48,3 +48,4 @@ Asks for the network, image and node settings (or takes them from flags), prepar
 - [node sync](sync.md)
 - [node setup](setup.md)
 - [node lsync](lsync.md)
+- [node memory](memory.md)

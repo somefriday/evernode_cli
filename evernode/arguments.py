@@ -335,6 +335,14 @@ def build_argument_parser():
     )
     q.add_argument("--yes", action="store_true")
     q.add_argument("--dry-run", action="store_true")
+    q = node.add_parser(
+        "memory", help="Show or change the memory and swap ceilings of a node's container"
+    )
+    q.add_argument("-n", "--name")
+    q.add_argument("--memory", help="Memory ceiling, e.g. 64G")
+    q.add_argument(
+        "--memory-swap", help="Memory plus swap ceiling, e.g. 128G; default twice --memory"
+    )
     wallet = groups.add_parser("wallet").add_subparsers(dest="action", required=True)
     for command in ("create", "deploy", "recover"):
         q = wallet.add_parser(command)

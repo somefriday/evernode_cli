@@ -22,6 +22,9 @@ BUNDLED_SOURCE_SPEC = {"local": None, "repo": None, "ref": None}
 DEFAULT_ORCHESTRATION_REPOSITORY = "https://github.com/Custler/Ever-Validator.git"
 NODE_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
 CONTAINER_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,62}$")
+# A container's memory ceiling as Docker reads it: whole mebibytes or gibibytes.
+MEMORY_PATTERN = re.compile(r"[1-9][0-9]*[MG]")
+MEMORY_UNITS = {"M": 1 << 20, "G": 1 << 30}
 VALIDATOR_TYPES = ("depool", "solo", "nominator", "denominator")
 # What each validator type is called in the reference scripts' own vocabulary.
 STAKE_MODES = {"depool": "depool", "solo": "msig", "nominator": "nominator", "denominator": "denominator"}
@@ -141,6 +144,11 @@ def node_compose_project(config):
     return value
 
 
+def memory_bytes(value):
+    """A ceiling such as 40G in bytes, counted as Docker counts it."""
+    return int(value[:-1]) * MEMORY_UNITS[value[-1]]
+
+
 def validate_saved_node_config(value, name):
     """Validate persisted inputs before they reach Docker, a path or a script."""
     if (
@@ -166,10 +174,15 @@ def validate_saved_node_config(value, name):
         ipaddress.IPv4Address(value.get("ip", ""))
     except (ValueError, TypeError):
         raise process.OperationError("Invalid IPv4 in node configuration") from None
-    if not isinstance(value.get("memory"), str) or not re.fullmatch(
-        r"[1-9][0-9]*[MG]", value["memory"]
-    ):
+    if not isinstance(value.get("memory"), str) or not MEMORY_PATTERN.fullmatch(value["memory"]):
         raise process.OperationError("Invalid memory ceiling in node configuration")
+    swap = value.get("memory_swap")
+    if swap is not None and (
+        not isinstance(swap, str)
+        or not MEMORY_PATTERN.fullmatch(swap)
+        or memory_bytes(swap) < memory_bytes(value["memory"])
+    ):
+        raise process.OperationError("Invalid memory and swap ceiling in node configuration")
     for field in ("adnl_port", "metrics_port"):
         if type(value.get(field)) is not int or not 1024 <= value[field] <= 65535:
             raise process.OperationError(f"Invalid {field} in node configuration")

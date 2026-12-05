@@ -17,6 +17,7 @@ from . import (
     host,
     images,
     log_level,
+    node_memory,
     nodes,
     nominator,
     process,
@@ -270,6 +271,17 @@ def handle_log_level(store, args):
     return 1 if failed else 0
 
 
+def handle_node_memory(store, args):
+    """Show or change one node's memory ceilings."""
+    name = select_node_names(store, args)[0]
+    if args.memory is None and args.memory_swap is None:
+        ui.print_json_result(node_memory.show(store, name))
+        return 0
+    with store.acquire_operation_lock(name):
+        ui.print_json_result(node_memory.change(store, name, args.memory, args.memory_swap))
+    return 0
+
+
 def handle_script_refresh(store, args):
     """Re-render saved orchestration scripts for the selected nodes."""
     names = select_node_names(store, args)
@@ -370,6 +382,8 @@ def main(argv=None):
             return handle_script_refresh(store, args)
         if args.group == "node" and args.action == "log-level":
             return handle_log_level(store, args)
+        if args.group == "node" and args.action == "memory":
+            return handle_node_memory(store, args)
         if args.group == "node" and args.action == "lsync":
             return handle_node_local_sync(store, args)
         if args.group == "node" and args.action == "update":

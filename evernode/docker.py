@@ -168,7 +168,7 @@ def build_node_compose_config(config, directory):
             "logs",
         )
     ]
-    return {
+    compose = {
         "services": {
             "statsd": {
                 "image": "prom/statsd-exporter:v0.26.0",
@@ -209,6 +209,11 @@ def build_node_compose_config(config, directory):
         },
         "networks": {"node": {}},
     }
+    # Only a node given its own swap ceiling (node memory) gets the key, so every
+    # other node keeps the definition it has, and Docker's default: twice the memory.
+    if "memory_swap" in config:
+        compose["services"]["node"]["memswap_limit"] = config["memory_swap"]
+    return compose
 
 
 def execute_node_compose(store, config, *args, timeout=120, sensitive=False):

@@ -210,4 +210,4 @@ the line `# Managed by evernode`; evernode refuses to replace or remove a file w
 | `voting.py`          | the `vote` group: what evernode tells the engine                        |
 | `vote_schedule.py`   | joined proposals, their store and the cron tick                         |
 | `stop_schedule.py`   | a node's scheduled stop: its cron file, record, log and stop check      |
-| `log_level.py`, `resources.py`, `disk_usage.py`, `ui.py` | log level, resource report, prompts |
+| `log_level.py`, `node_memory.py`, `resources.py`, `disk_usage.py`, `ui.py` | log level, memory ceilings, resource report, prompts |
