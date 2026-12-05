@@ -43,6 +43,7 @@ cron
 | Election kit          | `evernode/vendor/ever-validator/`            | Bash scripts, configs and contract files. Copied into each node's directory. |
 | Nominator source      | `evernode/vendor/single-nominator/`          | The contract, its tool `tools/cells.cjs` and the pinned code hash.           |
 | Pool source           | `evernode/vendor/nominator-pool/`            | The pool contract, its tool `tools/cells.cjs` and the pinned code hash.      |
+| Elector source        | `evernode/vendor/elector/`                   | TON's elector contract, TON's licence and notice, and the pinned code hash.  |
 | Vote engine           | `vote/` (Rust), binary `evernode-vote`       | Checks, pays for and casts config votes. Built by `host setup`.              |
 | Node image            | `evernode/assets/ever-node.Dockerfile`       | ever-node, console, keygen and ever-cli, built from source.                  |
 | Compilers             | `evernode/compilers/`                        | Builds each contract's tools image and runs its tools. FunC only.            |

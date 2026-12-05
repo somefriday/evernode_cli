@@ -1,0 +1,15 @@
+{
+  "upstreamRepository": "https://github.com/ton-blockchain/ton.git",
+  "upstreamCommit": "99143587e6babb2e577eadea0fc741cb1b413fab",
+  "upstreamVersion": "v2026.11",
+  "upstreamPath": "crypto/smartcont",
+  "note": "TON's elector-code.fc and stdlib.fc, unchanged. evernode's FunC toolchain (evernode/compilers/func) compiles them to codeHash. TON mainnet's elector is the same source built with FunC 0.2.0.",
+  "upstreamSourceDigest": "7b2d4811a43049d2cef33788a5a91d90e7ff69e80915d30755f382cfd221b534",
+  "sources": ["contracts/stdlib.fc", "contracts/elector-code.fc"],
+  "sourceDigests": {
+    "contracts/elector-code.fc": "7b2d4811a43049d2cef33788a5a91d90e7ff69e80915d30755f382cfd221b534",
+    "contracts/stdlib.fc": "2522b7757d2429a1bc647985817e853d699b86f8662aa957d6cbb1724b3611eb"
+  },
+  "codeHash": "febfd56fa7c2a5010aea13c738df0c2155d6670e8b055dd312d2372f38f7701b",
+  "codeHashBase64": "/r/Vb6fCpQEK6hPHON8MIVXWZw6LBV3TEtI3Lzj3cBs="
+}

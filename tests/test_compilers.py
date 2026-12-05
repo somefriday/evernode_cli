@@ -8,7 +8,6 @@ image build repeats the same check.
 
 import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tempfile
@@ -20,7 +19,9 @@ from evernode.compilers import func, solidity, tolk
 
 ROOT = Path(__file__).resolve().parents[1]
 FUNC = ROOT / "evernode" / "compilers" / "func"
-CONTRACTS = [ROOT / "evernode" / "vendor" / name for name in ("single-nominator", "nominator-pool")]
+# Every vendored FunC contract: a folder under vendor/ with a PINNED.json.
+CONTRACTS = sorted(path.parent for path in (ROOT / "evernode" / "vendor").glob("*/PINNED.json"))
+POOL = ROOT / "evernode" / "vendor" / "nominator-pool"
 INSTALLED = (FUNC / "node_modules").is_dir() and shutil.which("node")
 
 
@@ -39,6 +40,9 @@ def copy_of(source, target):
 class StagingTests(unittest.TestCase):
     """The image of a contract is built from the recipe, the toolchain and the contract, nothing else."""
 
+    def test_every_vendored_contract_is_found(self):
+        self.assertEqual([source.name for source in CONTRACTS], ["elector", "nominator-pool", "single-nominator"])
+
     def test_the_context_is_the_recipe_the_toolchain_and_the_contract(self):
         for source in CONTRACTS:
             with self.subTest(contract=source.name):
@@ -48,14 +52,13 @@ class StagingTests(unittest.TestCase):
                     ["Dockerfile", "toolchain/compile.cjs", "toolchain/package-lock.json", "toolchain/package.json"],
                 )
                 contract = [name for name in files if name.startswith("contract/")]
-                self.assertIn("contract/PINNED.json", contract)
-                self.assertIn("contract/tools/cells.cjs", contract)
-                self.assertTrue(all(re.match(r"contract/(PINNED\.json$|contracts/|tools/)", name) for name in contract))
+                present = {name for name in func.CONTRACT_FILES if (source / name).exists()}
+                self.assertEqual({name.split("/")[1] for name in contract}, present)
 
     def test_a_local_install_beside_the_contract_is_left_out(self):
         """node_modules holds symlinks, which the tag's fingerprint refuses, and is not part of the image."""
         with tempfile.TemporaryDirectory() as directory:
-            source = copy_of(CONTRACTS[0], Path(directory) / "contract")
+            source = copy_of(POOL, Path(directory) / "contract")
             (source / "node_modules" / ".bin").mkdir(parents=True)
             (source / "node_modules" / ".bin" / "func-js").symlink_to("../somewhere/cli.js")
             self.assertFalse([name for name in staged(source) if "node_modules" in name])
@@ -92,7 +95,7 @@ class ImageTests(unittest.TestCase):
     def test_every_input_decides_the_tag(self):
         with tempfile.TemporaryDirectory() as directory:
             toolchain = copy_of(FUNC, Path(directory) / "func")
-            source = copy_of(CONTRACTS[1], Path(directory) / "pool")
+            source = copy_of(POOL, Path(directory) / "pool")
             first = self.tag(toolchain, source)
             self.assertRegex(first, r"^local/evernode-pool-tools:[0-9a-f]{16}$")
             self.assertEqual(self.tag(toolchain, source), first)
@@ -122,7 +125,7 @@ class ImageTests(unittest.TestCase):
 
         with patch("evernode.docker.image_exists", return_value=False), \
                 patch("evernode.process.execute_command", side_effect=build):
-            tag, built = func.build_image("nominator", CONTRACTS[0])
+            tag, built = func.build_image("nominator", POOL)
         self.assertTrue(built)
         self.assertRegex(tag, r"^local/evernode-nominator-tools:[0-9a-f]{16}$")
         command = commands[0]
@@ -143,7 +146,7 @@ class ImageTests(unittest.TestCase):
         for language in (tolk, solidity):
             with self.subTest(language=language.__name__):
                 with self.assertRaises(NotImplementedError):
-                    language.build_image("x", CONTRACTS[0])
+                    language.build_image("x", POOL)
 
 
 class ToolchainTests(unittest.TestCase):
@@ -213,7 +216,7 @@ class CompileTests(unittest.TestCase):
 
     def test_another_hash_is_refused_and_nothing_is_written(self):
         with tempfile.TemporaryDirectory() as directory:
-            source = copy_of(CONTRACTS[1], Path(directory) / "pool")
+            source = copy_of(POOL, Path(directory) / "pool")
             pinned = json.loads((source / "PINNED.json").read_text())
             pinned["codeHash"] = "0" * 64
             (source / "PINNED.json").write_text(json.dumps(pinned))

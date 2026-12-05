@@ -1,0 +1,9 @@
+The elector contract in this folder comes from TON:
+https://github.com/ton-blockchain/ton, files crypto/smartcont/elector-code.fc and
+crypto/smartcont/stdlib.fc at commit 99143587e6babb2e577eadea0fc741cb1b413fab.
+
+Copyright 2017-2020 Telegram Systems LLP
+
+This code is free software. It is distributed under the GNU Library General Public
+License, version 2, in LICENSE beside this file, and not under evernode's GPL-3.
+It comes WITHOUT ANY WARRANTY; see LICENSE for the details.
