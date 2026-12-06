@@ -54,6 +54,20 @@ through the endpoint, and runs the elector test suite: 97 cases over every messa
 and its getters, each on the current elector and on the candidate. Prints one line per check, then a table of
 the cases by method and what each changed case does differently.
 
+The table has one row per method. Each column after `CASES` counts that method's cases; `-` means none.
+
+- `METHOD`: what the cases send to the elector or ask of it. An internal message by its operation (`new_stake`, `recover_stake`, `upgrade_code`, `complaint`, `vote`); `config's answer`, the config contract's reply to a new validator set; `transfer`, a plain transfer; `any message`, a bounced, short or unknown message; `external`, an external message; `tick`, the tick transaction the elector runs in every masterchain block; `getters`, its get-methods.
+- `CASES`: how many cases the method has.
+- `SAME`: cases where both electors give the same result, storage and messages.
+- `CHANGED`: cases where the candidate differs in result, storage or messages.
+- `RESULT`: cases whose transaction ends differently: accepted or not, success, exit code. For a get-method, the values it returns.
+- `STORAGE`: cases where the elector's data after the transaction differs.
+- `MESSAGES`: cases where the messages the elector sends differ: destination, value, bounce flags, operation or body.
+- `GAS`: the candidate's gas minus the current elector's, from the lowest to the highest of the method's cases; `same` when equal in every case. Gas never makes a case changed.
+
+Under `CHANGED CASES`, each changed case shows what differs: `current:` is what the elector the network runs
+does, `new:` what the candidate does, and `storage` names the fields of the elector's data that differ.
+
 ## Flags
 
 | Flag             | Value            | Default          | Meaning                                                                      |
