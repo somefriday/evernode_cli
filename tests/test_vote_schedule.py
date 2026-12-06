@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-from evernode import arguments, cli, vote_schedule
+from evernode import arguments, cli, vote_schedule, voting
 from support import make_node_configuration
 
 # Stands in for evernode-vote: logs each run with the description it read from
@@ -20,7 +20,7 @@ FAKE_ENGINE = """#!/usr/bin/env python3
 import json, os, sys, time
 args = sys.argv[1:]
 if args == ["--version"]:
-    print("evernode-vote 0.2.8")
+    print("evernode-vote @VERSION@")
     sys.exit(0)
 net = json.load(open(args[args.index("--net") + 1])) if "--net" in args else None
 rings = {n["name"]: open(n["keyring"]).read() for n in (net or {}).get("nodes", []) if n.get("keyring")}
@@ -37,7 +37,7 @@ time.sleep(reply.get("sleep", 0))
 if reply.get("report") is not None:
     print(json.dumps(reply["report"]))
 sys.exit(reply.get("exit", 0))
-"""
+""".replace("@VERSION@", voting.ENGINE_VERSION)
 PROPOSAL = "25276f466b97fe640e038b05aa3da9159a946ef7902fbecea11e8f93cf77a934"
 OTHER = "cd" * 32
 KEY = "9114bd592913" + "0" * 52

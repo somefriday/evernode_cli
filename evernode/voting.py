@@ -21,9 +21,9 @@ Docker, only an endpoint and the keys named on the command line. The one
 exception is an --elector-code folder, bundled or a validator's own, which
 compiles in its tools image.
 
-check-elector compiles such a folder, simulates its proposal locally, and
-reads the current elector: from a managed node's own state through its
-console with -n, else through the endpoint.
+check-elector compiles such a folder, simulates its proposal locally, reads
+the current elector (from a managed node's own state through its console with
+-n, else through the endpoint), and runs the elector test suite on both.
 """
 
 import contextlib
@@ -42,7 +42,7 @@ from .compilers import func
 
 ENGINE = "evernode-vote"
 # The engine release this module speaks to; vote/Cargo.toml has the same version.
-ENGINE_VERSION = "0.2.8"
+ENGINE_VERSION = "0.2.9"
 # host setup builds it from the vote/ sources this package carries.
 INSTALL = "sudo evernode host setup"
 # Commands that read neither the chain nor a key, and those that sign votes.
@@ -198,13 +198,15 @@ def compiled_elector_code(rest, cleanup):
 
 
 def check_elector(args, options, rest):
-    """check-elector: a proposal hash against the code an elector folder compiles to, and the current elector.
+    """check-elector: a proposal hash against the code an elector folder compiles to, the current elector, and
+    what the change does.
 
     The folder is the bundled elector unless --elector-code names another; a BOC is
     refused, since nothing would tie it to a source. With -n the engine reads the
     current elector and the config from that node's own state, through its console,
     and trusts them as they are: no key and no endpoint are needed. Without -n it
-    reads them through the endpoint.
+    reads them through the endpoint. The engine then runs its test suite on the
+    current elector and on the folder's code, under the network's params.
     """
     if options.all:
         raise process.OperationError("check-elector reads one node: -n NAME, or the endpoint without -n")

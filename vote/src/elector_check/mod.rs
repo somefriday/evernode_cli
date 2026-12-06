@@ -1,12 +1,23 @@
-//! `check-elector`: is a proposal the elector code checked here, and which elector does it replace?
+//! `check-elector`: is a proposal the elector code checked here, which elector does it replace, and what
+//! does the change do?
 //!
-//! One line per check, PASS or FAIL. The candidate is the code as evernode compiled it. The proposal is
-//! simulated locally from that code with `propose`'s own `Change::plan`, and its hash must be the one given.
-//! The baseline is the elector the network runs now, read with the config from a node's own state through
-//! its console, or through the endpoint, and trusted as it is: no hash is pinned for it, since the network's
-//! elector changes with every upgrade.
+//! One line per check. The candidate is the code as evernode compiled it. The proposal is simulated locally
+//! from that code with `propose`'s own `Change::plan`, and its hash must be the one given. The baseline is the
+//! elector the network runs now, read with the config from a node's own state through its console, or
+//! through the endpoint, and trusted as it is: no hash is pinned for it, since the network's elector changes
+//! with every upgrade. Then the test suite runs every case on the baseline and on the candidate, from states
+//! made from genesis under the network's params (`vote/elector_testing_rules.md`): the instructions line says
+//! what ever-vm ran of the candidate, and the tests line, `SAME` or `CHANGED`, what the candidate does
+//! differently.
+
+mod cases;
+mod messages;
+mod report;
+mod sandbox;
+mod states;
 
 use anyhow::{Context, Result, bail};
+use ever_block::UInt256;
 use tycho_types::models::{AccountState, OptionalAccount};
 use tycho_types::prelude::*;
 
@@ -19,13 +30,15 @@ use crate::short;
 const CONFIG_FILE: &str = "/tmp/evernode-vote-config.boc";
 const ELECTOR_FILE: &str = "/tmp/evernode-vote-elector.boc";
 
-/// Prints the candidate, proposal and baseline lines for `change`, an elector upgrade; true when none fails.
-/// `source` says what the code was compiled from; `node` names the listed node to read the chain through.
+/// Prints the candidate, proposal, baseline, instructions and tests lines for `change`, an elector upgrade;
+/// true when none fails. `source` says what the code was compiled from; `node` names the listed node to read
+/// the chain through.
 pub fn run(net: &Net, node: Option<&str>, change: Change, given: &HashBytes, source: Option<&str>) -> Result<bool> {
-    let Change::ElectorCode { code, .. } = &change else { bail!("check-elector checks an elector upgrade") };
+    let Change::ElectorCode { code, data } = &change else { bail!("check-elector checks an elector upgrade") };
+    let (code, data) = (code.clone(), data.clone());
     let code_hash = *code.repr_hash();
     let what = source.unwrap_or("the given code");
-    println!("{}", line("candidate", true, &match source {
+    println!("{}", line("candidate", PASS, &match source {
         Some(source) => format!("{source} compiles to code {}…", short(&code_hash)),
         None => format!("code {}…", short(&code_hash)),
     }));
@@ -33,11 +46,11 @@ pub fn run(net: &Net, node: Option<&str>, change: Change, given: &HashBytes, sou
     let plan = change.plan(&cfg, IfHash::Auto, Allow { dangerous: true, ..Allow::default() })?;
     let matches = plan.hash == *given;
     if matches {
-        println!("{}", line("proposal", true, &format!("proposal hash matches local proposal simulation with {what}")));
+        println!("{}", line("proposal", PASS, &format!("proposal hash matches local proposal simulation with {what}")));
     } else {
         println!(
             "{}",
-            line("proposal", false, &format!(
+            line("proposal", FAIL, &format!(
                 "proposal hash {}… does not match local proposal simulation with {what} ({}…)",
                 short(given),
                 short(&plan.hash)
@@ -45,20 +58,66 @@ pub fn run(net: &Net, node: Option<&str>, change: Change, given: &HashBytes, sou
         );
         println!("{:22}{}", "", registered(&cfg, given, &plan.proposal));
     }
-    let current = code_of(elector.as_ref())?;
-    match current {
-        Some(hash) => {
-            let same = if hash == code_hash { ", the same code" } else { "" };
-            println!("{}", line("baseline", true, &format!("current elector read from {from}: code {}…{same}", short(&hash))));
+    let Some(current) = code_cell(elector.as_ref())? else {
+        println!("{}", line("baseline", FAIL, &format!("no active elector at {} read from {from}", cfg.elector_address()?)));
+        println!("{}", line("tests", FAIL, "no current elector to run the cases on"));
+        return Ok(false);
+    };
+    let hash = *current.repr_hash();
+    let same = if hash == code_hash { ", the same code" } else { "" };
+    println!("{}", line("baseline", PASS, &format!("current elector read from {from}: code {}…{same}", short(&hash))));
+    let outcomes = match suite(&cfg, &current, &code, &data) {
+        Ok(outcomes) => outcomes,
+        Err(e) => {
+            println!("{}", line("tests", FAIL, &format!("the cases cannot run: {e:#}")));
+            return Ok(false);
         }
-        None => println!("{}", line("baseline", false, &format!("no active elector at {} read from {from}", cfg.elector_address()?))),
+    };
+    let found = report::Instructions::of(&outcomes);
+    let instructions = match &found.unknown {
+        None => {
+            let mut text = format!("ever-vm ran {} instructions of the {what}, {} kinds, none unknown", report::thousands(found.sites), found.kinds);
+            if !found.new_kinds.is_empty() {
+                text += &format!("; kinds the current elector does not run: {}", found.new_kinds.join(", "));
+            }
+            line("instructions", PASS, &text)
+        }
+        Some((case, cell, offset)) => {
+            line("instructions", FAIL, &format!("ever-vm does not know the instruction at {}…:{offset}, in {case}", &cell.to_hex_string()[..12]))
+        }
+    };
+    println!("{instructions}");
+    let changed = outcomes.iter().filter(|o| report::Diff::of(o).changed()).count();
+    let text = match changed {
+        0 => format!("{} cases against the current elector: all the same", outcomes.len()),
+        n => format!("{} cases against the current elector: {} the same, {n} changed", outcomes.len(), outcomes.len() - n),
+    };
+    println!("{}", line("tests", if changed == 0 { "SAME" } else { "CHANGED" }, &text));
+    println!();
+    for detail in report::details(&outcomes, &report::Colour::detect()) {
+        println!("{detail}");
     }
-    Ok(matches && current.is_some())
+    Ok(matches && found.unknown.is_none())
 }
 
-/// One check's line: its name, PASS or FAIL, and what it found.
-fn line(check: &str, pass: bool, text: &str) -> String {
-    format!("{check:<13}{:<9}{text}", if pass { "PASS" } else { "FAIL" })
+const PASS: &str = "PASS";
+const FAIL: &str = "FAIL";
+
+/// One check's line: its name, its status, and what it found.
+fn line(check: &str, status: &str, text: &str) -> String {
+    format!("{check:<13}{status:<9}{text}")
+}
+
+/// Every case on the current code and on the candidate, from states made on the current code under the
+/// network's params.
+fn suite(cfg: &ConfigAccount, current: &Cell, candidate: &Cell, data: &Cell) -> Result<Vec<cases::Outcome>> {
+    let to = proposal::to_ever;
+    let (current, candidate, data) = (to(current)?, to(candidate)?, to(data)?);
+    let params = cfg.params.root().clone().context("the config has no params")?;
+    let mut states = states::States::new(to(&params)?, UInt256::from(cfg.address.address.0), current.clone())?;
+    let upgrade = |code: &ever_block::Cell| messages::upgrade_code(code, Some(&data));
+    let (to_current, to_candidate) = (upgrade(&current)?, upgrade(&candidate)?);
+    cases::run(&mut states, (&to_current, &current.repr_hash()), (&to_candidate, &candidate.repr_hash()))
 }
 
 /// The config and the elector's account: from the node's own state through its console, or through the endpoint.
@@ -80,11 +139,11 @@ fn read(net: &Net, node: Option<&str>) -> Result<(ConfigAccount, Option<Cell>, S
     }
 }
 
-/// The code hash of an active account; None for any other.
-fn code_of(account: Option<&Cell>) -> Result<Option<HashBytes>> {
+/// The code of an active account; None for any other.
+fn code_cell(account: Option<&Cell>) -> Result<Option<Cell>> {
     let Some(account) = account else { return Ok(None) };
     Ok(match account.parse::<OptionalAccount>()?.0.map(|a| a.state) {
-        Some(AccountState::Active(state)) => state.code.map(|code| *code.repr_hash()),
+        Some(AccountState::Active(state)) => state.code,
         _ => None,
     })
 }
@@ -178,15 +237,17 @@ mod tests {
 
     #[test]
     fn a_line_is_the_check_its_status_and_what_it_found() {
-        assert_eq!(line("proposal", true, "x"), "proposal     PASS     x");
-        assert_eq!(line("baseline", false, "y"), "baseline     FAIL     y");
+        assert_eq!(line("proposal", PASS, "x"), "proposal     PASS     x");
+        assert_eq!(line("baseline", FAIL, "y"), "baseline     FAIL     y");
+        assert_eq!(line("instructions", PASS, "z"), "instructions PASS     z");
+        assert_eq!(line("tests", "CHANGED", "w"), "tests        CHANGED  w");
     }
 
     #[test]
     fn only_an_active_account_has_code() {
-        assert_eq!(code_of(None).unwrap(), None);
+        assert_eq!(code_cell(None).unwrap(), None);
         // `getaccountstate` of an address with no account: account_none$0
         let none = CellBuilder::build_from(false).unwrap();
-        assert_eq!(code_of(Some(&none)).unwrap(), None);
+        assert_eq!(code_cell(Some(&none)).unwrap(), None);
     }
 }

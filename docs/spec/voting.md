@@ -63,7 +63,8 @@ Code: `voting.handle_vote`, `voting.run_engine`.
 ## Check an elector
 
 Command: [`vote check-elector`](../vote/check-elector.md). Code: `voting.check_elector`,
-`voting.console_node`; in the engine, `vote/src/elector_check.rs`.
+`voting.console_node`; in the engine, `vote/src/elector_check/`. The suite's rules are in
+[elector_testing_rules.md](../../vote/elector_testing_rules.md).
 
 **Requires**
 
@@ -88,7 +89,17 @@ Command: [`vote check-elector`](../vote/check-elector.md). Code: `voting.check_e
      parameter or condition;
    - baseline: the current elector's code hash, read with the config contract
      (`getaccountstate`). It is trusted as it is: no hash is pinned for it.
-5. The exit code is 1 when a line fails.
+5. The engine runs the test suite: each case twice from the same state, made from genesis by
+   messages and ticks on the current elector under the network's params. An `upgrade_code` message
+   from param 0's address installs the current code, or the candidate, with the proposal's data;
+   then the case's input runs. Each run's result, storage and messages are compared; gas only as a
+   difference.
+   - instructions: the candidate's instruction sites and kinds the cases ran, the kinds the current
+     elector does not run, and `FAIL` when ever-vm does not know an instruction (exit code 6);
+   - tests: `SAME` when no case changed, `CHANGED` when some did, `FAIL` when the suite cannot run.
+     Then one row per method and one block per changed case, in words; red for a change in result
+     or messages, yellow for storage alone, on a terminal without `NO_COLOR`.
+6. The exit code is 1 when a line fails. `CHANGED` is not a failure: the reader judges each change.
 
 ## Propose and pay
 

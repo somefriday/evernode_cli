@@ -290,7 +290,7 @@ A pool's stake has to be large enough to be elected, as a solo stake does; one t
 | [`vote status`](vote/status.md)               | Show the network's governance state and the proposals joined on this host. |
 | [`vote param`](vote/param.md)                 | Print a config param.                                                      |
 | [`vote simulate`](vote/simulate.md)           | Play a proposal's whole life offline.                                      |
-| [`vote check-elector`](vote/check-elector.md) | Check that a proposal installs the bundled elector's code.                 |
+| [`vote check-elector`](vote/check-elector.md) | Check that a proposal installs the bundled elector, and what it changes.   |
 | [`vote propose`](vote/propose.md)             | Register a proposal and pay its price.                                     |
 | [`vote join`](vote/join.md)                   | Vote for a proposal now and in every round, from cron.                     |
 | [`vote leave`](vote/leave.md)                 | Stop voting for a joined proposal.                                         |

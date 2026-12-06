@@ -250,7 +250,8 @@ enum Cmd {
         validators: usize,
     },
     /// Check that a proposal hash is the elector code given here, simulating the proposal locally as `propose`
-    /// builds it, and name the current elector, read from a node's own state or through the endpoint
+    /// builds it; name the current elector, read from a node's own state or through the endpoint; and run the
+    /// elector test suite on both, under the network's params
     CheckElector {
         #[arg(long)]
         net: PathBuf,

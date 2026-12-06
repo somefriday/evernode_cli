@@ -138,8 +138,9 @@ No code hash is pinned: to propose or check another elector, put its sources in
 a folder of the same layout, `contracts/stdlib.fc` and the elector's own, and
 pass the folder instead of `bundled`.
 
-Before you join an elector upgrade, check that its hash is the code you expect.
-It reads the current elector from your node's own state:
+Before you join an elector upgrade, check that its hash is the code you expect,
+and see what the new code does differently. It reads the current elector from
+your node's own state:
 
 ```bash
 sudo evernode vote check-elector -n validator01 --proposal HASH
@@ -149,7 +150,14 @@ sudo evernode vote check-elector -n validator01 --proposal HASH
 candidate    PASS     bundled elector compiles to code 2dfaa64c33cb…
 proposal     PASS     proposal hash matches local proposal simulation with bundled elector
 baseline     PASS     current elector read from validator01's node: code 3f9e354f7c39…
+instructions PASS     ever-vm ran 2,032 instructions of the bundled elector, 127 kinds, none unknown
+tests        CHANGED  97 cases against the current elector: 93 the same, 4 changed
 ```
+
+A table of the cases by method follows, then each changed case in words. With
+the bundled elector, the 4 changed cases are TON's complaint fix: a complaint's
+price is checked the right way round, and votes on complaints are saved. The
+[command's page](docs/vote/check-elector.md) shows the whole report.
 
 ## Vote from another machine
 

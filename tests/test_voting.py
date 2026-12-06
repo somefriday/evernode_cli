@@ -21,13 +21,13 @@ FAKE_ENGINE = """#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
 if args == ["--version"]:
-    print(os.environ.get("FAKE_ENGINE_VERSION", "evernode-vote 0.2.8"))
+    print(os.environ.get("FAKE_ENGINE_VERSION", "evernode-vote @VERSION@"))
     sys.exit(0)
 net = json.load(open(args[args.index("--net") + 1])) if "--net" in args else None
 with open(os.environ["FAKE_ENGINE_LOG"], "a") as log:
     log.write(json.dumps({"argv": args, "net": net}) + "\\n")
 sys.exit(int(os.environ.get("FAKE_ENGINE_EXIT", "0")))
-"""
+""".replace("@VERSION@", voting.ENGINE_VERSION)
 PROPOSAL = "ab" * 32
 ADDRESS = "-1:" + "7" * 64
 PHRASE = "abandon " * 11 + "about"
@@ -433,7 +433,7 @@ class VoteGroupTests(unittest.TestCase):
         with patch.dict(os.environ, {"FAKE_ENGINE_VERSION": "evernode-vote 0.0.9"}):
             code, err = self.vote("status", "--endpoint", "u")
         self.assertEqual(code, 1)
-        self.assertIn("needs evernode-vote 0.2.8: run sudo evernode host setup", err)
+        self.assertIn(f"needs evernode-vote {voting.ENGINE_VERSION}: run sudo evernode host setup", err)
         with patch("evernode.voting.shutil.which", return_value=None):
             code, err = self.vote("status", "--endpoint", "u")
         self.assertIn("evernode-vote is not installed: run sudo evernode host setup", err)

@@ -94,7 +94,7 @@ $B burn-key                                # the burn key and why it is unusable
 $B status   --net NET [--keys]             # dictator, voting rules, p34 (and who holds which key), proposals by round
 $B param    --net NET 17                   # a param as ever-node's JSON, its hash, mandatory/critical, rounds needed
 $B simulate --net NET CHANGE               # the proposal's whole life offline, on the live contract state
-$B check-elector --net NET --elector-code BOC --proposal H [--node NAME] [--source TEXT]   # is H this elector code? and the current elector
+$B check-elector --net NET --elector-code BOC --proposal H [--node NAME] [--source TEXT]   # is H this elector code? the current elector; the test suite on both
 $B propose  --net NET CHANGE [--dry-run] [--lock FILE]   # check, dry-run and register
 $B cast     --net NET CHANGE|--proposal H [--watch]   # vote with every current key the listed nodes hold
 $B run      --net NET CHANGE [--yes]       # vote every round until it takes effect; registers it first if nobody has
@@ -500,7 +500,7 @@ holds a key for, and uses its own wallet (votes go through separate relays).
 | `wallet/` | wallets that pay and carry: wallet files, inline wallets and seed phrases (`mod.rs`), `ever_wallet.rs` (one key, deployed by its first message; zerostate accounts), `multisig.rs` (the SafeMultisig family: submit and confirm across custodians) |
 | `node.rs`, `control.rs` | the net file, signers (key ring or control server), the native control client |
 | `report.rs` | `status`, plans, `simulate`, `dictator-ping`, `dictator-set` |
-| `elector_check.rs` | `check-elector`: the elector code's proposal simulated locally with `Change::plan` and compared with a hash; the current elector, read through a listed node's console (`exec`) or the endpoint and trusted as it is |
+| `elector_check/` | `check-elector` (`mod.rs`): the elector code's proposal simulated locally with `Change::plan` and compared with a hash; the current elector, read through a listed node's console (`exec`) or the endpoint and trusted as it is; then the test suite ([elector_testing_rules.md](elector_testing_rules.md)): the elector alone under ever-node's executor (`sandbox.rs`), its messages (`messages.rs`), the states made from genesis (`states.rs`), the cases (`cases.rs`), the table and the changed cases in words (`report.rs`) |
 | `burn.rs`, `elector.rs`, `stake.rs` | the burn key, the open election, test-network staking |
 
 To add a kind of change, add a `Change` variant with its `value()`, `describe()`, checks in `plan()` and
@@ -562,10 +562,11 @@ for i in 2 3; do $B elect --net runs/bd-c/net.json --node node$i & done
 testnet/scenarios.sh runs/bd-c                                    # every voting scenario, ~65 min
 ```
 
-`cargo test --release` runs 58 tests. 29 of them execute contract code under ever-vm: the template's config
-contract (and the elector, for its upgrade), SafeMultisig (`res/SafeMultisigWallet.tvc`: deploy, getters,
-submit, confirm, its limits, a transfer it drops) and EverWallet (deployed by its first message). Two more
-derive keys from seed phrases (ever-cli's results) and read inline wallets.
+`cargo test --release` runs 76 tests. Some execute contract code under ever-vm: the template's config contract
+(and the elector, for its upgrade), SafeMultisig (`res/SafeMultisigWallet.tvc`: deploy, getters, submit, confirm,
+its limits, a transfer it drops) and EverWallet (deployed by its first message). The elector suite's tests need
+no elector: they check the case names, the comparison and the report's words. Two more derive keys from seed
+phrases (ever-cli's results) and read inline wallets.
 
 ### Test runs
 
