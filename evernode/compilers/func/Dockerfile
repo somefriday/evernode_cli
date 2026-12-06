@@ -18,6 +18,6 @@ WORKDIR /opt/nominator
 COPY --from=toolchain /toolchain/node_modules node_modules
 COPY toolchain/compile.cjs ./
 COPY contract/ ./
-# A usable image is evidence that the contract compiles to the code hash it pins.
+# A usable image is evidence that the contract compiles: to the code hash it pins, when it has a PINNED.json.
 RUN node compile.cjs . /tmp/code.boc && rm /tmp/code.boc
 ENTRYPOINT ["/bin/sh", "-c"]

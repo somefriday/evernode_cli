@@ -117,7 +117,7 @@ def _console(config, command, timeout=60):
             container,
             "console",
             "-C",
-            "/ever-node/node_cfg/console.json",
+            configuration.NODE_CONSOLE_CONFIG,
             "-jc",
             command,
         ],

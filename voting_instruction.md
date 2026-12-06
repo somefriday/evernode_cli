@@ -122,20 +122,34 @@ sudo evernode vote join -n validator01 --proposal HASH
 ```
 
 For the elector, use `--elector-code`; `simulate` shows whether the elector
-accepts the new code. `--elector-code pinned` is the elector evernode ships,
+accepts the new code. `--elector-code bundled` is the elector evernode ships,
 compiled in its tools image (Docker is needed):
 
 ```bash
-evernode vote simulate --elector-code pinned --force
-evernode vote propose --from payer.json --elector-code pinned --force
+evernode vote simulate --elector-code bundled --force
+evernode vote propose --from payer.json --elector-code bundled --force
 ```
 
-Its code hash is `2dfaa64c33cb99234a616faf4bfdbc7c13ee2e7526a55f4f2294e365cc7808f2`:
-TON's elector at TON commit `99143587` with three changes Everscale's elector
-has, listed at the top of the source. The source, TON's licence and its notice
-are in
-[evernode/vendor/elector](https://github.com/somefriday/evernode_cli/tree/010bc8810832f9c27a971e8327e2fa6d8b341f1b/evernode/vendor/elector).
-A proposal with this code hash carries the code built from that source.
+It is TON's elector at TON commit `99143587` with Everscale's changes, listed at
+the top of the source, which compiles to code
+`2dfaa64c33cb99234a616faf4bfdbc7c13ee2e7526a55f4f2294e365cc7808f2`. The source,
+TON's licence and its notice are in [evernode/vendor/elector](evernode/vendor/elector).
+No code hash is pinned: to propose or check another elector, put its sources in
+a folder of the same layout, `contracts/stdlib.fc` and the elector's own, and
+pass the folder instead of `bundled`.
+
+Before you join an elector upgrade, check that its hash is the code you expect.
+It reads the current elector from your node's own state:
+
+```bash
+sudo evernode vote check-elector -n validator01 --proposal HASH
+```
+
+```
+candidate    PASS     bundled elector compiles to code 2dfaa64c33cb…
+proposal     PASS     proposal hash matches local proposal simulation with bundled elector
+baseline     PASS     current elector read from validator01's node: code 3f9e354f7c39…
+```
 
 ## Vote from another machine
 

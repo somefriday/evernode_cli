@@ -19,9 +19,13 @@ from evernode.compilers import func, solidity, tolk
 
 ROOT = Path(__file__).resolve().parents[1]
 FUNC = ROOT / "evernode" / "compilers" / "func"
-# Every vendored FunC contract: a folder under vendor/ with a PINNED.json.
+# Every pinned FunC contract: a folder under vendor/ with a PINNED.json.
 CONTRACTS = sorted(path.parent for path in (ROOT / "evernode" / "vendor").glob("*/PINNED.json"))
 POOL = ROOT / "evernode" / "vendor" / "nominator-pool"
+# The elector has no pin: a validator may replace its source.
+ELECTOR = ROOT / "evernode" / "vendor" / "elector"
+# What the bundled elector compiles to: build B, which elector_upgrade.md part 3 tested.
+ELECTOR_CODE_HASH = "2dfaa64c33cb99234a616faf4bfdbc7c13ee2e7526a55f4f2294e365cc7808f2"
 INSTALLED = (FUNC / "node_modules").is_dir() and shutil.which("node")
 
 
@@ -40,11 +44,11 @@ def copy_of(source, target):
 class StagingTests(unittest.TestCase):
     """The image of a contract is built from the recipe, the toolchain and the contract, nothing else."""
 
-    def test_every_vendored_contract_is_found(self):
-        self.assertEqual([source.name for source in CONTRACTS], ["elector", "nominator-pool", "single-nominator"])
+    def test_every_pinned_contract_is_found(self):
+        self.assertEqual([source.name for source in CONTRACTS], ["nominator-pool", "single-nominator"])
 
     def test_the_context_is_the_recipe_the_toolchain_and_the_contract(self):
-        for source in CONTRACTS:
+        for source in [*CONTRACTS, ELECTOR]:
             with self.subTest(contract=source.name):
                 files = staged(source)
                 self.assertEqual(
@@ -74,11 +78,15 @@ class StagingTests(unittest.TestCase):
                 ["contract/PINNED.json", "contract/contracts/main.fc"],
             )
 
-    def test_a_folder_without_a_pin_is_refused_by_name(self):
+    def test_a_contract_without_a_pin_is_staged_without_one(self):
+        self.assertEqual([name for name in staged(ELECTOR) if name.startswith("contract/")],
+                         ["contract/contracts/elector-code.fc", "contract/contracts/stdlib.fc"])
+
+    def test_a_folder_without_contracts_is_refused_by_name(self):
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaises(process.OperationError) as caught:
                 staged(directory)
-            self.assertIn("PINNED.json", str(caught.exception))
+            self.assertIn("contracts/", str(caught.exception))
 
 
 class ImageTests(unittest.TestCase):
@@ -195,7 +203,7 @@ class ToolchainTests(unittest.TestCase):
 
 @unittest.skipUnless(INSTALLED, "the FunC toolchain is not installed in this checkout (npm ci in evernode/compilers/func)")
 class CompileTests(unittest.TestCase):
-    """compile.cjs, the one compile of a pinned contract: in the image build and in every prepare."""
+    """compile.cjs, the one compile of a contract: in the image build and in every prepare or vote."""
 
     def compile(self, source, out):
         return subprocess.run(["node", str(FUNC / "compile.cjs"), str(source), str(out)],
@@ -225,6 +233,32 @@ class CompileTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("pins " + "0" * 64, result.stderr)
             self.assertFalse(out.exists())
+
+    def test_the_bundled_elector_compiles_without_a_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "elector.boc"
+            result = self.compile(ELECTOR, out)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["codeHash"], ELECTOR_CODE_HASH)
+            self.assertTrue(out.is_file())
+
+    def test_a_folder_without_a_pin_compiles_stdlib_first_then_by_name(self):
+        """The order decides the code: in name order alone, stdlib.fc would come last and give other code."""
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "unpinned"
+            (source / "contracts").mkdir(parents=True)
+            (source / "contracts" / "stdlib.fc").write_text("int two() { return 2; }\n")
+            (source / "contracts" / "a.fc").write_text("int three() { return two() + 1; }\n")
+            (source / "contracts" / "b.fc").write_text("() recv_internal() impure { throw_if(100, three() != 3); }\n")
+            out = Path(directory) / "code.boc"
+            result = self.compile(source, out)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            code_hash = json.loads(result.stdout)["codeHash"]
+            for order, same in ((["stdlib.fc", "a.fc", "b.fc"], True), (["a.fc", "b.fc", "stdlib.fc"], False)):
+                with self.subTest(order=order):
+                    pin = {"sources": [f"contracts/{name}" for name in order], "codeHash": code_hash}
+                    (source / "PINNED.json").write_text(json.dumps(pin))
+                    self.assertEqual(self.compile(source, out).returncode == 0, same)
 
 
 if __name__ == "__main__":

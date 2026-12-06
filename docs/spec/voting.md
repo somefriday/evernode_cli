@@ -14,7 +14,7 @@ Two parts do the work.
 The operator's procedure is in [voting_instruction.md](../../voting_instruction.md). The engine
 reaches the chain through a GraphQL endpoint: mainnet's public one,
 `https://mainnet.evercloud.dev/graphql` (`arguments.DEFAULT_ENDPOINT`), unless the operator names
-another with `--endpoint`. Nothing here uses a node's console.
+another with `--endpoint`. Only `check-elector -n` reads through a node's console.
 
 ## How evernode runs the engine
 
@@ -24,7 +24,7 @@ Code: `voting.handle_vote`, `voting.run_engine`.
 
 - The engine in the version evernode names ([VOTE-5](properties.md#vote-5)).
 - Root, only when a managed node's keys are used (`-n`, `--all`) or for the schedule commands.
-- Docker, only for `--elector-code pinned`.
+- Docker, only for an `--elector-code` folder.
 
 **Logic**
 
@@ -37,7 +37,8 @@ Code: `voting.handle_vote`, `voting.run_engine`.
    ([VOTE-1](properties.md#vote-1)).
 6. Refuse a paying option with any command but `propose`, and more than one paying option
    ([VOTE-2](properties.md#vote-2)).
-7. Write the *description*: the endpoint and the nodes that vote.
+7. `check-elector` goes on in [Check an elector](#check-an-elector).
+8. Write the *description*: the endpoint and the nodes that vote.
    - The endpoint is `--endpoint`, else mainnet's public one. An empty `--endpoint` is refused. A
      command that sends (`propose`, `cast`, `run`, `burn`) names the default before the engine
      starts.
@@ -48,15 +49,46 @@ Code: `voting.handle_vote`, `voting.run_engine`.
    - `--all` passes over a removed node and a node with no key ring yet. If none is left, it is
      an error.
    - A `--keyring` or `--control` file must not be readable by other users.
-8. Replace `--elector-code pinned` with the elector evernode ships (`voting.pinned_elector_code`):
-   build its tools image from `evernode/vendor/elector` (`compilers.func.build_image`), compile it
-   there with `compile.cjs`, and refuse a code hash other than its `PINNED.json`'s. The engine gets
-   the code as `@FILE`, in a temporary directory that is removed when the engine ends.
-9. Start the engine with `--net /dev/fd/N` and write the description into that pipe
-   ([SEC-4](properties.md#sec-4)).
-10. The engine prints to the operator's terminal. Its exit code is evernode's.
+9. Replace an `--elector-code` folder with its code (`voting.compiled_elector_code`): `bundled` is
+   `evernode/vendor/elector`, and a directory is a FunC folder of the same layout. Build its tools
+   image (`compilers.func.build_image`) and compile it there with `compile.cjs`. No code hash is
+   pinned: a validator may replace the source. The engine gets the code as `@FILE`, in a temporary
+   directory that is removed when the engine ends.
+10. Start the engine with `--net /dev/fd/N` and write the description into that pipe
+    ([SEC-4](properties.md#sec-4)).
+11. The engine prints to the operator's terminal. Its exit code is evernode's.
 
 `vote status` run as root adds the proposals joined on this host.
+
+## Check an elector
+
+Command: [`vote check-elector`](../vote/check-elector.md). Code: `voting.check_elector`,
+`voting.console_node`; in the engine, `vote/src/elector_check.rs`.
+
+**Requires**
+
+- Docker, to compile the elector.
+- With `-n`: root, and the node's container running.
+
+**Logic**
+
+1. The elector is `--elector-code`: `bundled`, the default, or a FunC folder of the same layout. A
+   BOC is refused: nothing would tie it to a source. `--all`, and `-n` with `--endpoint`, are
+   refused.
+2. Describe where the chain is read. With `-n`, the node's console, run with `docker exec` in its
+   container and its console configuration (`configuration.NODE_CONSOLE_CONFIG`); no endpoint and
+   no key. Otherwise, the endpoint.
+3. Compile the folder as in step 9 above, and start the engine with the code, `--node NAME` with
+   `-n`, and `--source`, the name of what was compiled.
+4. The engine prints one line per check, each `PASS` or `FAIL`:
+   - candidate: what was compiled, and its code hash;
+   - proposal: the `-1001` proposal simulated locally from that code with `propose`'s own
+     `Change::plan`, and its hash compared with `--proposal`. On a mismatch, a second line says
+     what the given hash is on chain: not registered, or registered with another code, data,
+     parameter or condition;
+   - baseline: the current elector's code hash, read with the config contract
+     (`getaccountstate`). It is trusted as it is: no hash is pinned for it.
+5. The exit code is 1 when a line fails.
 
 ## Propose and pay
 

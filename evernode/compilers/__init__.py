@@ -1,15 +1,18 @@
 """Compile the contracts evernode ships, each in an image that holds its pinned toolchain.
 
 A contract is a folder:
-- its sources;
-- PINNED.json, which names the sources in compile order and the code hash they must give;
+- its sources, in contracts/;
+- PINNED.json, which names the sources in compile order and the code hash they must give.
+  The elector has none, since a validator may replace its source: stdlib.fc compiles
+  first, the other sources follow by name, and no hash is checked;
 - optionally tools/, the contract's own programs that build and read its cells.
 
 Compilation never runs on the host, which needs only Docker and Python. A language
 module's build_image(name, source) builds the image of one contract: the language's
 pinned toolchain, the contract and its tools. The build fails unless the contract
-compiles to its pinned code hash, so a usable image is evidence that the bytecode is
-the reviewed one. run() runs programs in that image.
+compiles, to its pinned code hash when it has one, so a usable image of a pinned
+contract is evidence that the bytecode is the reviewed one. run() runs programs in
+that image.
 
 - func: FunC. Its toolchain and versions are configured in func/package.json.
 - tolk, solidity: not implemented; their build_image raises NotImplementedError.

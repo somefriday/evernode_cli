@@ -23,6 +23,7 @@ VOTE_COMMANDS = (
     "status",
     "param",
     "simulate",
+    "check-elector",
     "propose",
     "join",
     "leave",
@@ -649,12 +650,16 @@ def build_vote_option_parser():
         add_help=False,
         allow_abbrev=False,
         description="Options evernode adds to evernode-vote's own, which follow; "
-        "evernode passes --net itself. --elector-code pinned is the elector evernode "
-        "ships, compiled in its tools image (needs Docker).",
+        "evernode passes --net itself. --elector-code bundled is the elector evernode "
+        "ships, and a directory is a FunC folder of the same layout; either compiles in "
+        "its tools image (needs Docker).",
     )
     keys = p.add_mutually_exclusive_group()
     keys.add_argument(
-        "-n", "--name", help="Vote with this managed node's validator keys (root)"
+        "-n",
+        "--name",
+        help="This managed node (root): its validator keys vote; check-elector reads "
+        "the chain through its console",
     )
     keys.add_argument(
         "--all",

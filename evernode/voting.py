@@ -18,8 +18,12 @@ which shows the price and asks first.
 
 Without -n or --all this is evernode-vote itself: no root, no node and no
 Docker, only an endpoint and the keys named on the command line. The one
-exception is --elector-code pinned, which compiles the elector evernode ships
-in its tools image.
+exception is an --elector-code folder, bundled or a validator's own, which
+compiles in its tools image.
+
+check-elector compiles such a folder, simulates its proposal locally, and
+reads the current elector: from a managed node's own state through its
+console with -n, else through the endpoint.
 """
 
 import contextlib
@@ -33,12 +37,12 @@ import subprocess
 import sys
 import tempfile
 
-from . import arguments, compilers, configuration, elections, process, storage, wallets
+from . import arguments, compilers, configuration, docker, elections, process, storage, wallets
 from .compilers import func
 
 ENGINE = "evernode-vote"
 # The engine release this module speaks to; vote/Cargo.toml has the same version.
-ENGINE_VERSION = "0.2.7"
+ENGINE_VERSION = "0.2.8"
 # host setup builds it from the vote/ sources this package carries.
 INSTALL = "sudo evernode host setup"
 # Commands that read neither the chain nor a key, and those that sign votes.
@@ -52,9 +56,11 @@ REFUSED_OPTIONS = {
     "--secret": "secrets are never accepted as command arguments",
     "--lock": "evernode names the lock itself: the node's election lock, for --pay-from-safe",
 }
-# --elector-code pinned: the elector evernode ships, compiled from vendor/elector.
-PINNED = "pinned"
+# --elector-code bundled: the elector evernode ships, compiled from vendor/elector. No hash
+# is pinned for it: a validator may replace the source.
+BUNDLED = "bundled"
 ELECTOR_SOURCE = configuration.VENDOR_DIRECTORY / "elector"
+CHECK_ELECTOR = "check-elector"
 
 
 def handle_vote(args):
@@ -100,6 +106,8 @@ def handle_vote(args):
     # A relay is a wallet file too: its key spends what carries every vote.
     if any(item == "--relay" or item.startswith("--relay=") for item in rest):
         require_private_wallet(Path(wallet_file(rest, "--relay")))
+    if args.command == CHECK_ELECTOR:
+        return check_elector(args, options, rest)
     endpoint = vote_endpoint(options, sends=args.command in SENDING_COMMANDS)
     net = {"endpoint": endpoint, "nodes": []}
     store = None
@@ -127,7 +135,9 @@ def handle_vote(args):
         )
     engine = find_engine()
     with contextlib.ExitStack() as cleanup:
-        rest = pinned_elector_code(rest, cleanup)
+        rest, source = compiled_elector_code(rest, cleanup)
+        if source:
+            print(f"elector code: {source['name']} compiles to {source['codeHash']}", file=sys.stderr)
         if paying:
             return pay_and_propose(engine, rest, net, store, options)
         code = run_engine(engine, args.command, rest, net)
@@ -136,36 +146,98 @@ def handle_vote(args):
     return code
 
 
-def pinned_elector_code(rest, cleanup):
-    """REST with `--elector-code pinned` replaced by @FILE: the elector evernode ships, compiled now.
+def elector_folder(rest):
+    """The FunC folder REST's --elector-code names, and how to say it: None for any other value.
 
-    The elector's tools image builds only if the source compiles to the code hash
-    in its PINNED.json, and compile.cjs refuses any other hash; the hash it reports
-    is checked against the pin once more here. The code is written to a temporary
-    directory, which CLEANUP removes when the engine has ended.
+    `bundled` is the elector evernode ships; a directory is a folder of the same layout,
+    such as a validator's replacement. Anything else, a BOC among them, is the engine's.
     """
-    values = [i + 1 for i, item in enumerate(rest[:-1]) if item == "--elector-code" and rest[i + 1] == PINNED]
-    joined = [i for i, item in enumerate(rest) if item == f"--elector-code={PINNED}"]
-    if not values and not joined:
-        return rest
-    pin = json.loads((ELECTOR_SOURCE / "PINNED.json").read_text())["codeHash"]
-    print(f"elector code: evernode's pinned build {pin}, compiled in its tools image", file=sys.stderr)
+    for i, item in enumerate(rest):
+        if item.startswith("--elector-code="):
+            value = item.split("=", 1)[1]
+        elif item == "--elector-code" and i + 1 < len(rest):
+            value = rest[i + 1]
+        else:
+            continue
+        if value == BUNDLED:
+            return ELECTOR_SOURCE, "bundled elector"
+        if Path(value).is_dir():
+            return Path(value), f"elector in {value}"
+        return None
+    return None
+
+
+def compiled_elector_code(rest, cleanup):
+    """REST with an --elector-code folder replaced by @FILE, the code compiled now, and what it is.
+
+    The folder compiles in its tools image with no pin: the proposal hash is what ties
+    code to a vote. The code is written to a temporary directory, which CLEANUP removes
+    when the engine has ended. Returns (rest, source): source is None when REST names no
+    folder, else {"name": what was compiled, "codeHash": the code's hash}.
+    """
+    found = elector_folder(rest)
+    if found is None:
+        return rest, None
+    folder, name = found
     directory = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="evernode-elector-")))
-    tag, _ = func.build_image("elector", ELECTOR_SOURCE)
+    tag, _ = func.build_image("elector", folder)
     result = compilers.run(tag, "node compile.cjs . /work/elector.boc", directory)
     try:
-        compiled = json.loads(result.stdout.strip().splitlines()[-1])["codeHash"]
+        code_hash = json.loads(result.stdout.strip().splitlines()[-1])["codeHash"]
     except (ValueError, IndexError, KeyError, TypeError):
-        compiled = None
-    if compiled != pin or not (directory / "elector.boc").is_file():
-        raise process.OperationError(f"The pinned elector compiled to {compiled}, not to {pin}")
+        code_hash = None
+    if not code_hash or not (directory / "elector.boc").is_file():
+        raise process.OperationError(f"The {name} did not compile: {result.stdout.strip()[-200:] or 'no output'}")
     code = f"@{directory / 'elector.boc'}"
-    rest = list(rest)
-    for i in values:
-        rest[i] = code
-    for i in joined:
-        rest[i] = f"--elector-code={code}"
-    return rest
+    rest = [
+        f"--elector-code={code}" if item.startswith("--elector-code=")
+        else code if i and rest[i - 1] == "--elector-code" else item
+        for i, item in enumerate(rest)
+    ]
+    return rest, {"name": name, "codeHash": code_hash}
+
+
+def check_elector(args, options, rest):
+    """check-elector: a proposal hash against the code an elector folder compiles to, and the current elector.
+
+    The folder is the bundled elector unless --elector-code names another; a BOC is
+    refused, since nothing would tie it to a source. With -n the engine reads the
+    current elector and the config from that node's own state, through its console,
+    and trusts them as they are: no key and no endpoint are needed. Without -n it
+    reads them through the endpoint.
+    """
+    if options.all:
+        raise process.OperationError("check-elector reads one node: -n NAME, or the endpoint without -n")
+    if not any(item == "--elector-code" or item.startswith("--elector-code=") for item in rest):
+        rest = ["--elector-code", BUNDLED, *rest]
+    if elector_folder(rest) is None:
+        raise process.OperationError(
+            "check-elector compiles the elector it checks: --elector-code bundled, the default, or a "
+            "folder of the same layout. A BOC is refused: nothing would tie it to a source"
+        )
+    net = {"nodes": []}
+    if options.name:
+        if options.endpoint is not None:
+            raise process.OperationError("check-elector reads the node (-n) or an endpoint (--endpoint), not both")
+        if os.geteuid() != 0:
+            raise process.OperationError("Use sudo evernode vote check-elector with -n: managed nodes are root's")
+        net["nodes"].append(console_node(storage.NodeStateStore(args.state_dir), options.name))
+        rest = [*rest, "--node", options.name]
+    else:
+        net["endpoint"] = vote_endpoint(options)
+    engine = find_engine()
+    with contextlib.ExitStack() as cleanup:
+        rest, source = compiled_elector_code(rest, cleanup)
+        return run_engine(engine, CHECK_ELECTOR, [*rest, "--source", source["name"]], net)
+
+
+def console_node(store, name):
+    """The engine's node for reading the chain from a managed node's own state: its console, in its container."""
+    container = configuration.node_container_name(store.load_node_config(name))
+    obj = docker.inspect_container(container)
+    if not obj or obj["State"]["Status"] != "running":
+        raise process.OperationError(f"{name}'s container is not running, and check-elector reads the node through it")
+    return {"name": name, "exec": ["docker", "exec", container], "console_config": configuration.NODE_CONSOLE_CONFIG}
 
 
 def managed_vote_refusal(command, options, rest):

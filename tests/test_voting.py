@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from evernode import arguments, cli, voting
+from evernode import arguments, cli, configuration, voting
 from support import make_node_configuration
 
 # Stands in for evernode-vote: logs its arguments and the description it read
@@ -21,7 +21,7 @@ FAKE_ENGINE = """#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
 if args == ["--version"]:
-    print(os.environ.get("FAKE_ENGINE_VERSION", "evernode-vote 0.2.7"))
+    print(os.environ.get("FAKE_ENGINE_VERSION", "evernode-vote 0.2.8"))
     sys.exit(0)
 net = json.load(open(args[args.index("--net") + 1])) if "--net" in args else None
 with open(os.environ["FAKE_ENGINE_LOG"], "a") as log:
@@ -150,17 +150,17 @@ class VoteGroupTests(unittest.TestCase):
                 self.assertIn(message, err)
         self.assertEqual(self.calls(), [])
 
-    def pinned_compile(self, code_hash=None):
+    def elector_compile(self, output=None):
         """compilers.run as the elector's image runs compile.cjs: it writes the code into /work."""
-        pin = json.loads((voting.ELECTOR_SOURCE / "PINNED.json").read_text())["codeHash"]
 
         def run(image, program, work, environment=None, timeout=300):
             self.assertEqual((image, program), ("local/evernode-elector-tools:x", "node compile.cjs . /work/elector.boc"))
             (Path(work) / "elector.boc").write_bytes(b"code")
-            return subprocess.CompletedProcess([], 0, json.dumps({"codeHash": code_hash or pin}) + "\n", "")
+            stdout = json.dumps({"codeHash": "2d" * 32}) + "\n" if output is None else output
+            return subprocess.CompletedProcess([], 0, stdout, "")
         return run
 
-    def test_pinned_elector_code_is_the_shipped_elector_compiled_in_its_image(self):
+    def test_the_bundled_or_an_own_elector_folder_is_compiled_in_its_image(self):
         files = []
         real = voting.run_engine
 
@@ -171,28 +171,87 @@ class VoteGroupTests(unittest.TestCase):
             files.extend(current)
             return real(path, command, rest, net)
 
-        for form in (["--elector-code", "pinned"], ["--elector-code=pinned"]):
+        own = self.tmp / "my-elector"
+        (own / "contracts").mkdir(parents=True)
+        cases = [
+            (["--elector-code", "bundled"], voting.ELECTOR_SOURCE, "bundled elector"),
+            (["--elector-code=bundled"], voting.ELECTOR_SOURCE, "bundled elector"),
+            (["--elector-code", str(own)], own, f"elector in {own}"),
+        ]
+        for form, folder, name in cases:
             with self.subTest(form=form), \
                     patch("evernode.compilers.func.build_image", return_value=("local/evernode-elector-tools:x", True)) as build, \
-                    patch("evernode.compilers.run", side_effect=self.pinned_compile()), \
+                    patch("evernode.compilers.run", side_effect=self.elector_compile()), \
                     patch("evernode.voting.run_engine", side_effect=engine):
                 code, err = self.vote("simulate", "--endpoint", "http://gql/graphql", *form, "--force")
                 self.assertEqual(code, 0, err)
-                build.assert_called_once_with("elector", voting.ELECTOR_SOURCE)
-                self.assertIn("pinned build", err)
-        first, second = self.calls()
+                build.assert_called_once_with("elector", folder)
+                self.assertIn(f"elector code: {name} compiles to {'2d' * 32}", err)
+        first, second, third = self.calls()
         self.assertEqual(first["argv"][3:], ["--elector-code", f"@{files[0]}", "--force"])
         self.assertEqual(second["argv"][3:], [f"--elector-code=@{files[1]}", "--force"])
-        self.assertEqual([item.name for item in files], ["elector.boc", "elector.boc"])
+        self.assertEqual(third["argv"][3:], ["--elector-code", f"@{files[2]}", "--force"])
+        self.assertEqual([item.name for item in files], ["elector.boc"] * 3)
         self.assertFalse(any(item.exists() or item.parent.exists() for item in files))
 
-    def test_a_pinned_elector_with_another_hash_never_reaches_the_engine(self):
+    def test_an_elector_that_does_not_compile_never_reaches_the_engine(self):
         with patch("evernode.compilers.func.build_image", return_value=("local/evernode-elector-tools:x", False)), \
-                patch("evernode.compilers.run", side_effect=self.pinned_compile("0" * 64)):
-            code, err = self.vote("propose", "--endpoint", "http://gql/graphql", "--elector-code", "pinned",
+                patch("evernode.compilers.run", side_effect=self.elector_compile(output="")):
+            code, err = self.vote("propose", "--endpoint", "http://gql/graphql", "--elector-code", "bundled",
                                   "--force", "--dry-run")
         self.assertEqual(code, 1)
-        self.assertIn("compiled to " + "0" * 64, err)
+        self.assertIn("The bundled elector did not compile", err)
+        self.assertEqual(self.calls(), [])
+
+    def test_check_elector_compiles_the_bundled_elector_and_reads_through_the_endpoint(self):
+        with patch("evernode.compilers.func.build_image", return_value=("local/evernode-elector-tools:x", True)) as build, \
+                patch("evernode.compilers.run", side_effect=self.elector_compile()):
+            code, err = self.vote("check-elector", "--proposal", PROPOSAL)
+        self.assertEqual(code, 0, err)
+        build.assert_called_once_with("elector", voting.ELECTOR_SOURCE)
+        [call] = self.calls()
+        self.assertEqual(call["argv"][:2], ["check-elector", "--net"])
+        self.assertEqual(call["argv"][3], "--elector-code")
+        self.assertRegex(call["argv"][4], r"^@.+/elector\.boc$")
+        self.assertEqual(call["argv"][5:], ["--proposal", PROPOSAL, "--source", "bundled elector"])
+        self.assertEqual(call["net"], {"nodes": [], "endpoint": arguments.DEFAULT_ENDPOINT})
+        # It reads only, so the default endpoint is not announced; the engine's lines name the code.
+        self.assertEqual(err, "")
+
+    def test_check_elector_reads_a_managed_node_through_its_console(self):
+        state, store = self.managed_node()
+        container = configuration.node_container_name(store.load_node_config.return_value)
+        with patch("evernode.voting.storage.NodeStateStore", return_value=store), \
+                patch("evernode.voting.docker.inspect_container", return_value={"State": {"Status": "running"}}), \
+                patch("evernode.compilers.func.build_image", return_value=("local/evernode-elector-tools:x", True)), \
+                patch("evernode.compilers.run", side_effect=self.elector_compile()):
+            code, err = self.vote("check-elector", "-n", "validator01", "--proposal", PROPOSAL, euid=0)
+            stopped = patch("evernode.voting.docker.inspect_container", return_value={"State": {"Status": "exited"}})
+            with stopped:
+                down, down_err = self.vote("check-elector", "-n", "validator01", "--proposal", PROPOSAL, euid=0)
+        self.assertEqual(code, 0, err)
+        [call] = self.calls()
+        self.assertEqual(call["argv"][-4:], ["--node", "validator01", "--source", "bundled elector"])
+        # No endpoint and no key: the engine reads the node's own state through its console.
+        self.assertEqual(call["net"], {"nodes": [{
+            "name": "validator01", "exec": ["docker", "exec", container], "console_config": configuration.NODE_CONSOLE_CONFIG,
+        }]})
+        self.assertEqual(down, 1)
+        self.assertIn("validator01's container is not running", down_err)
+
+    def test_check_elector_refusals_come_before_the_engine_runs(self):
+        cases = [
+            (["check-elector", "--proposal", PROPOSAL, "--elector-code", "@code.boc"], "A BOC is refused"),
+            (["check-elector", "--all", "--proposal", PROPOSAL], "reads one node"),
+            (["check-elector", "-n", "validator01", "--endpoint", "u", "--proposal", PROPOSAL], "not both"),
+            (["check-elector", "-n", "validator01", "--proposal", PROPOSAL], "sudo evernode vote check-elector"),
+            (["check-elector", "--pay-from", ADDRESS, "--proposal", PROPOSAL], "pay only with propose"),
+        ]
+        for argv, message in cases:
+            with self.subTest(argv=argv):
+                code, err = self.vote(*argv)
+                self.assertEqual(code, 1)
+                self.assertIn(message, err)
         self.assertEqual(self.calls(), [])
 
     def test_elector_code_from_a_file_needs_no_image(self):
@@ -374,7 +433,7 @@ class VoteGroupTests(unittest.TestCase):
         with patch.dict(os.environ, {"FAKE_ENGINE_VERSION": "evernode-vote 0.0.9"}):
             code, err = self.vote("status", "--endpoint", "u")
         self.assertEqual(code, 1)
-        self.assertIn("needs evernode-vote 0.2.7: run sudo evernode host setup", err)
+        self.assertIn("needs evernode-vote 0.2.8: run sudo evernode host setup", err)
         with patch("evernode.voting.shutil.which", return_value=None):
             code, err = self.vote("status", "--endpoint", "u")
         self.assertIn("evernode-vote is not installed: run sudo evernode host setup", err)

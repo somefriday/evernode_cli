@@ -125,6 +125,10 @@ def validate_node_name(name):
     return name
 
 
+# The console's configuration inside a node's container: how it reaches the node's control server.
+NODE_CONSOLE_CONFIG = "/ever-node/node_cfg/console.json"
+
+
 def node_container_name(config):
     """Docker node container name; old state used the validator name directly."""
     value = config.get("container_name", config["name"])

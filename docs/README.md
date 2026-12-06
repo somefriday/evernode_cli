@@ -285,17 +285,18 @@ A pool's stake has to be large enough to be elected, as a solo stake does; one t
 
 ## Network config votes
 
-| Command                                   | What it does                                                               |
-| ----------------------------------------- | -------------------------------------------------------------------------- |
-| [`vote status`](vote/status.md)           | Show the network's governance state and the proposals joined on this host. |
-| [`vote param`](vote/param.md)             | Print a config param.                                                      |
-| [`vote simulate`](vote/simulate.md)       | Play a proposal's whole life offline.                                      |
-| [`vote propose`](vote/propose.md)         | Register a proposal and pay its price.                                     |
-| [`vote join`](vote/join.md)               | Vote for a proposal now and in every round, from cron.                     |
-| [`vote leave`](vote/leave.md)             | Stop voting for a joined proposal.                                         |
-| [`vote history`](vote/history.md)         | List every proposal joined on this host and the votes sent.                |
-| [`vote cast`](vote/cast.md)               | Vote with validator keys named by file.                                    |
-| [`vote run`](vote/run.md)                 | Vote for a change, named by what it does, in every round.                  |
-| [`vote burn`](vote/burn.md)               | Vote for the master-key burn in every round.                               |
-| [`vote burn-key`](vote/burn-key.md)       | Print the key a burn installs.                                             |
-| [`vote mint-wallet`](vote/mint-wallet.md) | Make a new wallet file to pay for proposals.                               |
+| Command                                       | What it does                                                               |
+| --------------------------------------------- | -------------------------------------------------------------------------- |
+| [`vote status`](vote/status.md)               | Show the network's governance state and the proposals joined on this host. |
+| [`vote param`](vote/param.md)                 | Print a config param.                                                      |
+| [`vote simulate`](vote/simulate.md)           | Play a proposal's whole life offline.                                      |
+| [`vote check-elector`](vote/check-elector.md) | Check that a proposal installs the bundled elector's code.                 |
+| [`vote propose`](vote/propose.md)             | Register a proposal and pay its price.                                     |
+| [`vote join`](vote/join.md)                   | Vote for a proposal now and in every round, from cron.                     |
+| [`vote leave`](vote/leave.md)                 | Stop voting for a joined proposal.                                         |
+| [`vote history`](vote/history.md)             | List every proposal joined on this host and the votes sent.                |
+| [`vote cast`](vote/cast.md)                   | Vote with validator keys named by file.                                    |
+| [`vote run`](vote/run.md)                     | Vote for a change, named by what it does, in every round.                  |
+| [`vote burn`](vote/burn.md)                   | Vote for the master-key burn in every round.                               |
+| [`vote burn-key`](vote/burn-key.md)           | Print the key a burn installs.                                             |
+| [`vote mint-wallet`](vote/mint-wallet.md)     | Make a new wallet file to pay for proposals.                               |

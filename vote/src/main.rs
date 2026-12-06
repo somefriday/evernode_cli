@@ -14,6 +14,7 @@ mod campaign;
 mod config;
 mod control;
 mod elector;
+mod elector_check;
 mod emulate;
 mod follow;
 mod graphql;
@@ -248,6 +249,27 @@ enum Cmd {
         #[arg(long, default_value_t = 3)]
         validators: usize,
     },
+    /// Check that a proposal hash is the elector code given here, simulating the proposal locally as `propose`
+    /// builds it, and name the current elector, read from a node's own state or through the endpoint
+    CheckElector {
+        #[arg(long)]
+        net: PathBuf,
+        /// the elector code to check (BOC: base64, or @file)
+        #[arg(long, value_name = "BOC")]
+        elector_code: String,
+        /// data handed to the elector's upgrade hook (BOC; default: an empty cell)
+        #[arg(long)]
+        elector_data: Option<String>,
+        /// the proposal hash to check
+        #[arg(long, value_name = "HASH")]
+        proposal: String,
+        /// read the config and the current elector through this listed node's console instead of the endpoint
+        #[arg(long, value_name = "NAME")]
+        node: Option<String>,
+        /// what the code was compiled from, for the report
+        #[arg(long, value_name = "TEXT")]
+        source: Option<String>,
+    },
     /// Send the dictator's no-op command (action 0, needs a valid signature) and report whether it was accepted
     DictatorPing {
         #[arg(long)]
@@ -464,6 +486,17 @@ fn main() -> Result<()> {
                 _ => None,
             };
             report::simulate(&cfg, &plan, validators, elector)?;
+        }
+        Cmd::CheckElector { net, elector_code, elector_data, proposal, node, source } => {
+            let net = Net::load(&net)?;
+            let data = match elector_data {
+                Some(data) => proposal::load_boc(&data)?,
+                None => Cell::empty_cell(),
+            };
+            let change = Change::ElectorCode { code: proposal::load_boc(&elector_code)?, data };
+            if !elector_check::run(&net, node.as_deref(), change, &parse_key(&proposal)?, source.as_deref())? {
+                std::process::exit(1);
+            }
         }
         Cmd::DictatorPing { net, keys, expect } => {
             let net = Net::load(&net)?;

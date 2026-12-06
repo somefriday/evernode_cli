@@ -6,8 +6,8 @@ versions. package-lock.json pins every package they pull in, with its checksum. 
 change a version, edit package.json, then refresh the lockfile here with
 'npm install --package-lock-only --ignore-scripts'.
 
-compile.cjs compiles a contract folder and refuses any code hash but the pinned one.
-The Dockerfile builds a contract's image around it.
+compile.cjs compiles a contract folder; one with a PINNED.json must give the code hash
+pinned there. The Dockerfile builds a contract's image around it.
 """
 
 import json
@@ -19,7 +19,7 @@ from ... import docker, process, storage
 
 TOOLCHAIN = Path(__file__).resolve().parent
 TOOLCHAIN_FILES = ("package.json", "package-lock.json", "compile.cjs")
-# What an image takes from a contract folder; tools/ is optional.
+# What an image takes from a contract folder; PINNED.json and tools/ are optional.
 CONTRACT_FILES = ("PINNED.json", "contracts", "tools")
 
 
@@ -34,7 +34,7 @@ def build_image(name, source, timeout=1800):
     Returns (tag, built). The tag is a digest of everything the image is built from:
     the recipe, the toolchain with its Node image, and the contract. Changed inputs
     therefore never reuse an older image. The build fails unless the contract
-    compiles to the code hash in its PINNED.json.
+    compiles, and, when it has a PINNED.json, to the code hash pinned there.
     """
     with tempfile.TemporaryDirectory() as directory:
         context = Path(directory)
@@ -56,8 +56,8 @@ def stage(source, context):
     and hundreds of megabytes, or a developer's scratch files. None of it may reach
     the image or decide its tag.
     """
-    if not (source / "PINNED.json").is_file():
-        raise process.OperationError(f"{source} has no PINNED.json, so it is not a vendored FunC contract")
+    if not (source / "contracts").is_dir():
+        raise process.OperationError(f"{source} has no contracts/ folder, so it is not a FunC contract")
     shutil.copyfile(TOOLCHAIN / "Dockerfile", context / "Dockerfile")
     (context / "toolchain").mkdir()
     for name in TOOLCHAIN_FILES:

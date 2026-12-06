@@ -1,5 +1,5 @@
 ;; Changed for Everscale on 2026-12-06: TON's crypto/smartcont/elector-code.fc (ton-blockchain/ton 99143587)
-;; with three changes, to process_new_stake, parse_complaint_prices and unpack_validator_descr.
+;; with Everscale's changes, to process_new_stake, parse_complaint_prices and unpack_validator_descr.
 ;; Elector smartcontract
 
 ;; cur_elect credits past_elections grams active_id active_hash

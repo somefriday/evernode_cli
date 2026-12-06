@@ -232,7 +232,7 @@ def _console(config, command, timeout=60):
             "reach the chain; start it first"
         )
     return process.execute_command(
-        ["docker", "exec", container, "console", "-C", "/ever-node/node_cfg/console.json", "-jc", command],
+        ["docker", "exec", container, "console", "-C", configuration.NODE_CONSOLE_CONFIG, "-jc", command],
         timeout=timeout,
     )
 

@@ -24,7 +24,7 @@ Registers the change and votes it through on a copy of the config contract's rea
 | `--value-json`       | JSON                         |                           | The param's value as `param` prints it.                          |
 | `--value-boc`        | BOC                          |                           | The param's value as base64 or `@file`.                          |
 | `--config-code`      | BOC                          |                           | Change: replace the config contract's code.                      |
-| `--elector-code`     | BOC or `pinned`              |                           | Change: replace the elector's code; `pinned`: evernode's own.    |
+| `--elector-code`     | BOC, `bundled` or DIR        |                           | Change: replace the elector's code; `bundled`: evernode's own.   |
 | `--elector-data`     | BOC                          | empty cell                | Data for the elector's upgrade hook.                             |
 | `--if-hash`          | `auto` `current` `none` HASH | `auto`                    | Apply only if the param still has this value.                    |
 | `--force`            |                              | off                       | Allow changes to params 0, 1, 8-12, 31, validator sets and code. |
@@ -35,7 +35,7 @@ Registers the change and votes it through on a copy of the config contract's rea
 
 - Sends nothing. One change flag is required.
 - For an elector upgrade it also runs the elector's upgrade hook and says whether the elector accepts the code.
-- `--elector-code pinned` compiles the elector evernode ships in its tools image, which needs Docker, and refuses any code hash but the pinned one.
+- `--elector-code bundled` compiles the elector evernode ships, and a directory compiles a FunC folder of the same layout, in its tools image, which needs Docker. No code hash is pinned: `vote check-elector` ties the code to a proposal hash.
 
 ## See also
 

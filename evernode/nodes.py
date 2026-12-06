@@ -40,7 +40,7 @@ def _run_console(config, command, timeout=15):
             container,
             "console",
             "-C",
-            "/ever-node/node_cfg/console.json",
+            configuration.NODE_CONSOLE_CONFIG,
             "-j",
             "-c",
             command,
