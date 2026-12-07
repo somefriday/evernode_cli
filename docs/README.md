@@ -219,7 +219,6 @@ A pending Safe transaction to the elector, the DePool or the nominator contract 
 | [`depool withdraw`](depool/withdraw.md)           | Withdraw this node's stake from the DePool, or cancel a withdrawal.        |
 | [`depool replenish`](depool/replenish.md)         | Top up the DePool's own operating balance.                                 |
 | [`depool confirm`](depool/confirm.md)             | Finish a Safe transaction that is short of signatures.                     |
-| [`depool drop`](depool/drop.md)                   | Forget the DePool, so that a new one can be prepared.                      |
 
 ## Solo and nominator stake
 
@@ -242,7 +241,6 @@ A pending Safe transaction to the elector, the DePool or the nominator contract 
 | [`nominator rotate`](nominator/rotate.md)     | Prepare the owner's replacement of the hot wallet.            |
 | [`nominator submit`](nominator/submit.md)     | Broadcast a message the owner signed.                         |
 | [`nominator link`](nominator/link.md)         | Make a wallet link the owner confirms in a wallet app.        |
-| [`nominator drop`](nominator/drop.md)         | Forget the contract, so that one can be prepared again.       |
 
 ## Denominator pools
 
@@ -260,7 +258,6 @@ A pool's stake has to be large enough to be elected, as a solo stake does; one t
 | [`denominator stakers`](denominator/stakers.md)   | List each pool's stakers and what they hold.               |
 | [`denominator link`](denominator/link.md)         | Make the Oberton links stakers use, rescue links included. |
 | [`denominator retire`](denominator/retire.md)     | Remove the pools' cycle once no stake is out.              |
-| [`denominator drop`](denominator/drop.md)         | Forget the pools, so that they can be prepared again.      |
 
 ## Elections
 

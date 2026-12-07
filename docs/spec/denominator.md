@@ -29,12 +29,10 @@ Code: `denominator.handle_action`.
 
 1. Take the node lock ([LOCK-1](properties.md#lock-1)).
 2. Require a role and the denominator type.
-3. Require a synchronized node ([NODE-1](properties.md#node-1)), except for `prepare`, `link` and
-   `drop`. Link reads nothing from the chain, prepare reads it only for a pool it would drop, and
-   drop reads the pools if it can and goes on if it cannot.
-4. Ask for confirmation, except for `info`, `stakers`, `link` and `verify`. For `drop`, the red
-   warning and its question come first ([Drop the pools](#drop-the-pools)).
-5. Take the election lock for `deploy`, `deposit`, `withdraw`, `retire` and `drop`
+3. Require a synchronized node ([NODE-1](properties.md#node-1)), except for `prepare` and `link`.
+   Link reads nothing from the chain, and prepare reads it only for a pool it would drop.
+4. Ask for confirmation, except for `info`, `stakers`, `link` and `verify`.
+5. Take the election lock for `deploy`, `deposit`, `withdraw` and `retire`
    ([LOCK-2](properties.md#lock-2)). `prepare` takes it itself, for the change alone
    ([LOCK-3](properties.md#lock-3)).
 6. Run the command. A read of a pool (`_tools`) or a send to one (`_cycle`) first checks the
@@ -154,34 +152,3 @@ unless `--force` (`nodes._refuse_while_pools_need_their_cycle`).
 4. Retire then reads each pool. It refuses, naming every reason, while the Safe holds an unsigned
    transaction to a pool, a stake is out, the elector owes a pool or a withdrawal is queued.
    Otherwise it removes the cron file.
-
-## Drop the pools
-
-Command: [`denominator drop`](../denominator/drop.md). Code: `pool_drop.drop_denominator`, with the
-shared warning and question of the DePool's drop ([setup.md](setup.md#drop-the-depool)).
-
-**Requires**
-
-- The denominator type, pools recorded, and stage `denominator-prepared` or later.
-
-**Logic**
-
-1. Read the pools (`denominator.info`) and print each one's phase, balance, stakers and their
-   funds, the validator's funds, the stake out and what the elector owes. If they cannot be read,
-   say so and go on.
-2. The red warning and the question "Are you sure you want to drop denominator?". `--yes` skips the
-   question, never the warning.
-3. Under the node's operation and election locks: remove the node's election schedule, and with it
-   the pools' cycle.
-4. Move `elections/denominator/`, the pools' prepared files, into a new folder,
-   `nodes/NAME/dropped/<UTC time>-denominator/`, with `record.json`: the pools, the node's record
-   of them, the terms and the stage ([SETUP-7](properties.md#setup-7)).
-5. Clear `DENOMINATOR_ADDRS` and `DENOMINATOR_TOOLS_IMAGE` in the settings and in `env.sh`, and
-   the node's record of the pools. The terms stay.
-6. The stage becomes `wallet-deployed`, or `imported` for an imported node.
-
-**Result**
-
-The node can prepare pools again. Their addresses follow from the code, the terms and the Safe, so
-with the same terms `denominator prepare` derives the same pools, with what they hold. Retire is
-the way to stop a cycle that still has stakes to bring back; drop stops it regardless.

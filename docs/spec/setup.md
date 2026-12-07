@@ -251,9 +251,8 @@ Command: [`depool deploy`](../depool/deploy.md). Code: `wallets.depool_deploy`,
 - The stage stays `depool-prepared`. Running the command again checks the account again and
   deploys nothing twice.
 - An active DePool that names another wallet was not constructed. An active account cannot be
-  deployed again, so the node needs a new DePool: [Drop the DePool](#drop-the-depool), then
-  prepare again. On a new network the constructor needs config param 32, which exists only after
-  the first validator-set switch.
+  deployed again, so the node needs a new DePool. On a new network the constructor needs config
+  param 32, which exists only after the first validator-set switch.
 
 ### The first stake
 
@@ -296,42 +295,6 @@ Command: [`depool verify`](../depool/verify.md). Code: `wallets.depool_verify`.
    wallet.
 2. Write `keys/depool.addr`.
 3. The stage becomes `imported`.
-
-### Drop the DePool
-
-Command: [`depool drop`](../depool/drop.md). Code: `pool_drop.drop_depool`, with the shared warning
-and question in `pool_drop.warn` and `pool_drop.question`.
-
-**Requires**
-
-- Validator type `depool`, wallet mode `new`, a DePool address, and stage `depool-prepared`,
-  `depool-deployed` or `ready-for-elections`. An imported DePool is refused: the node holds no
-  files of it, and `depool prepare` needs mode `new`.
-- Not the node's console: a DePool is dropped most often when it is broken, and its node may be
-  stopped.
-
-**Logic**
-
-1. Read the DePool (`scripts.read_depool_state`) and print its address, its own balance, the
-   stakes in its rounds and this node's stake, or that it could not be read and its account's
-   state. A DePool whose validator wallet is not this node's Safe is named as never constructed.
-2. Print the red warning (`ui.alarm`): everything the DePool holds stays in it, evernode no longer
-   manages, withdraws or recovers it, the assets can be lost, and they should be withdrawn and
-   the participants told first.
-3. Ask "Are you sure you want to drop depool?". `--yes` skips the question, never the warning;
-   without a terminal and without `--yes` the command refuses.
-4. Under the node's operation lock and its election lock: remove the node's election schedule.
-5. Move `keys/DPKeys_NAME/`, `keys/depool.addr`, `keys/depool.keys.json`, `keys/proxy0.addr`,
-   `keys/proxy1.addr` and the deploy message into a new folder,
-   `nodes/NAME/dropped/<UTC time>-depool/`, root-only, with `record.json`: the addresses, the
-   stage and the files moved ([SETUP-7](properties.md#setup-7)). The kit reuses a DePool key it
-   finds, so without them `depool prepare` makes a new one.
-6. Clear the DePool's address; the stage becomes `wallet-deployed`.
-
-**Result**
-
-The node is back at `wallet-deployed`, with its Safe and its keys. The DePool, and all it holds,
-stay on chain, outside evernode's management; its keys are in the dropped folder.
 
 ## A nominator validator
 
@@ -436,32 +399,3 @@ is next.
 
 A contract that differs from the manifest is refused, and each difference is named. Do not fund
 it.
-
-### Drop the contract
-
-Command: [`nominator drop`](../nominator/drop.md). Code: `pool_drop.drop_nominator`, with the shared
-warning and question of [Drop the DePool](#drop-the-depool).
-
-**Requires**
-
-- Validator type `nominator`, a contract address in the settings, and stage `nominator-prepared`
-  or later. Not the node's console.
-
-**Logic**
-
-1. Read the contract (`nominator.info`) and print its address, its owner, its liquid balance, what
-   the elector holds for it and any open bid, or that it could not be read and its account's
-   state.
-2. The red warning and the question "Are you sure you want to drop nominator?", as for a DePool.
-3. Under the node's operation and election locks: remove the node's election schedule.
-4. Move `elections/nominator/`, the contract's prepared files, into a new folder,
-   `nodes/NAME/dropped/<UTC time>-nominator/`, with `record.json`: the contract, its owner, its
-   settings, the tools image and the stage ([SETUP-7](properties.md#setup-7)).
-5. Clear `NOMINATOR_ADDR`, `NOMINATOR_TOOLS_IMAGE` and `NOMINATOR_RESERVE` back to their defaults in
-   the settings and in `env.sh`, and drop the node's record of the contract and its tools image.
-6. The stage becomes `wallet-deployed`, or `imported` for an imported node.
-
-**Result**
-
-The node can prepare a contract again. Its address follows from the code, the owner and the Safe,
-so with the same owner `nominator prepare` derives the same contract, with what it holds.

@@ -34,7 +34,7 @@ comments, tests and bug reports refer to it by that id. The format is in [rules.
 | [SETUP-4](#setup-4)   | The validator type decides the Safe's workchain.                      |
 | [SETUP-5](#setup-5)   | A solo or nominator stake is a recorded number above the minimum.     |
 | [SETUP-6](#setup-6)   | A schedule is installed only for a finished setup.                    |
-| [SETUP-7](#setup-7)   | A dropped pool's files are kept.                                      |
+| [SETUP-7](#setup-7)   | Withdrawn: a dropped pool's files are kept.                            |
 | [OP-1](#op-1)         | Every message lives 60 s.                                             |
 | [OP-2](#op-2)         | Success is the operation's effect on chain.                           |
 | [OP-3](#op-3)         | A reported failure is final.                                          |
@@ -470,7 +470,9 @@ Read-only commands (`depool info`, `stake status`, `nominator info`, `denominato
 
 ### SETUP-7
 
-**A dropped pool's files are kept.**
+**A dropped pool's files are kept.** `withdrawn`
+
+Withdrawn in 0.6.30 (`revert pool drop`): the pool drops were removed. The rule is kept below as it stood.
 
 - **Rule.** Dropping a pool never deletes a file. The pool's key files and addresses move into a
   new root-only folder, `nodes/NAME/dropped/<UTC time>-<type>/`, beside `record.json`, which names

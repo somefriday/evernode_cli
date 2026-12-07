@@ -112,13 +112,6 @@ def add_denominator_commands(groups):
     q = pools.add_parser("retire", help="Remove the pools' cycle once no stake is out")
     q.add_argument("-n", "--name", required=True)
     q.add_argument("--yes", action="store_true")
-    q = pools.add_parser(
-        "drop",
-        help="Forget this node's pools, so that denominator prepare can prepare them again; "
-        "what the pools hold stays in them",
-    )
-    q.add_argument("-n", "--name", required=True)
-    q.add_argument("--yes", action="store_true", help="Drop without the question; the warning still shows")
 
 
 def build_argument_parser():
@@ -383,13 +376,6 @@ def build_argument_parser():
     q = depool.add_parser("verify")
     q.add_argument("-n", "--name", required=True)
     q = depool.add_parser(
-        "drop",
-        help="Forget this node's DePool, so that depool prepare makes a new one; "
-        "what the DePool holds stays in it",
-    )
-    q.add_argument("-n", "--name", required=True)
-    q.add_argument("--yes", action="store_true", help="Drop without the question; the warning still shows")
-    q = depool.add_parser(
         "info", help="Read this node's DePool, rounds and own participant stake"
     )
     q.add_argument("-n", "--name", required=True)
@@ -514,13 +500,6 @@ def build_argument_parser():
         q.add_argument("--yes", action="store_true")
     q = nominator.add_parser("info", help="Where this validator's money is")
     q.add_argument("-n", "--name", required=True)
-    q = nominator.add_parser(
-        "drop",
-        help="Forget this node's nominator contract, so that nominator prepare makes "
-        "another; what the contract holds stays in it",
-    )
-    q.add_argument("-n", "--name", required=True)
-    q.add_argument("--yes", action="store_true", help="Drop without the question; the warning still shows")
     q = nominator.add_parser(
         "withdraw", help="Prepare an owner withdrawal; signing happens elsewhere"
     )
