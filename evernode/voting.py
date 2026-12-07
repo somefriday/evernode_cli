@@ -136,9 +136,7 @@ def handle_vote(args):
         )
     engine = find_engine()
     with contextlib.ExitStack() as cleanup:
-        rest, source = compiled_elector_code(rest, cleanup)
-        if source:
-            print(f"elector code: {source['name']} compiles to {source['codeHash']}", file=sys.stderr)
+        rest, _ = compiled_elector_code(rest, cleanup)
         if paying:
             return pay_and_propose(engine, rest, net, store, options)
         code = run_engine(engine, args.command, rest, net)
@@ -168,10 +166,11 @@ def elector_folder(rest):
     return None
 
 
-# Compiles the elector in its image and prints the code after compile.cjs's JSON line, in base64: the
-# program mounts nothing, so it also works with a Docker daemon that does not share this filesystem.
+# Compiles the elector in its image and prints only the code, in base64. compile.cjs's own line, with
+# a code hash, is dropped: the engine prints the hash of the code it is given. The program mounts
+# nothing, so it also works with a Docker daemon that does not share this filesystem.
 ELECTOR_COMPILE = (
-    "node compile.cjs . /tmp/elector.boc && "
+    "node compile.cjs . /tmp/elector.boc > /dev/null && "
     "node -e \"process.stdout.write(require('fs').readFileSync('/tmp/elector.boc').toString('base64'))\""
 )
 
@@ -181,8 +180,8 @@ def compiled_elector_code(rest, cleanup):
 
     The folder compiles in its tools image with no pin: the proposal hash is what ties
     code to a vote. The code is written to a temporary directory, which CLEANUP removes
-    when the engine has ended. Returns (rest, source): source is None when REST names no
-    folder, else {"name": what was compiled, "codeHash": the code's hash}.
+    when the engine has ended. Returns (rest, name): name says what was compiled, and is
+    None when REST names no folder.
     """
     found = elector_folder(rest)
     if found is None:
@@ -191,13 +190,11 @@ def compiled_elector_code(rest, cleanup):
     directory = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="evernode-elector-")))
     tag, _ = func.build_image("elector", folder)
     result = compilers.run(tag, ELECTOR_COMPILE)
-    lines = result.stdout.strip().splitlines()
     try:
-        code_hash = json.loads(lines[-2])["codeHash"]
-        boc = base64.b64decode(lines[-1], validate=True)
-    except (ValueError, IndexError, KeyError, TypeError):
-        code_hash = boc = None
-    if not code_hash or not boc:
+        boc = base64.b64decode(result.stdout.strip(), validate=True)
+    except ValueError:
+        boc = None
+    if not boc:
         raise process.OperationError(f"The {name} did not compile: {result.stdout.strip()[-200:] or 'no output'}")
     (directory / "elector.boc").write_bytes(boc)
     code = f"@{directory / 'elector.boc'}"
@@ -206,7 +203,7 @@ def compiled_elector_code(rest, cleanup):
         else code if i and rest[i - 1] == "--elector-code" else item
         for i, item in enumerate(rest)
     ]
-    return rest, {"name": name, "codeHash": code_hash}
+    return rest, name
 
 
 def check_elector(args, options, rest):
@@ -242,7 +239,7 @@ def check_elector(args, options, rest):
     engine = find_engine()
     with contextlib.ExitStack() as cleanup:
         rest, source = compiled_elector_code(rest, cleanup)
-        return run_engine(engine, CHECK_ELECTOR, [*rest, "--source", source["name"]], net)
+        return run_engine(engine, CHECK_ELECTOR, [*rest, "--source", source], net)
 
 
 def console_node(store, name):

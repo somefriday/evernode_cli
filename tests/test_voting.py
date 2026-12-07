@@ -152,12 +152,11 @@ class VoteGroupTests(unittest.TestCase):
         self.assertEqual(self.calls(), [])
 
     def elector_compile(self, output=None):
-        """compilers.run as the elector's image runs compile.cjs: nothing mounted, the code printed after the JSON."""
+        """compilers.run as the elector's image runs ELECTOR_COMPILE: nothing mounted, only the code printed."""
 
         def run(image, program, work=None, environment=None, timeout=300):
             self.assertEqual((image, program, work), ("local/evernode-elector-tools:x", voting.ELECTOR_COMPILE, None))
-            code = base64.b64encode(b"code").decode()
-            stdout = json.dumps({"codeHash": "2d" * 32}) + "\n" + code if output is None else output
+            stdout = base64.b64encode(b"code").decode() if output is None else output
             return subprocess.CompletedProcess([], 0, stdout, "")
         return run
 
@@ -166,20 +165,21 @@ class VoteGroupTests(unittest.TestCase):
         real = voting.run_engine
 
         def engine(path, command, rest, net=None):
-            # The engine reads the code while it runs; it is gone once the engine has ended.
+            # The engine reads the code while it runs, the bytes the compile printed; they are gone once the
+            # engine has ended.
             current = [Path(item.split("@", 1)[1]) for item in rest if "@" in item]
-            self.assertTrue(current and all(item.is_file() for item in current))
+            self.assertTrue(current and all(item.read_bytes() == b"code" for item in current))
             files.extend(current)
             return real(path, command, rest, net)
 
         own = self.tmp / "my-elector"
         (own / "contracts").mkdir(parents=True)
         cases = [
-            (["--elector-code", "bundled"], voting.ELECTOR_SOURCE, "bundled elector"),
-            (["--elector-code=bundled"], voting.ELECTOR_SOURCE, "bundled elector"),
-            (["--elector-code", str(own)], own, f"elector in {own}"),
+            (["--elector-code", "bundled"], voting.ELECTOR_SOURCE),
+            (["--elector-code=bundled"], voting.ELECTOR_SOURCE),
+            (["--elector-code", str(own)], own),
         ]
-        for form, folder, name in cases:
+        for form, folder in cases:
             with self.subTest(form=form), \
                     patch("evernode.compilers.func.build_image", return_value=("local/evernode-elector-tools:x", True)) as build, \
                     patch("evernode.compilers.run", side_effect=self.elector_compile()), \
@@ -187,7 +187,8 @@ class VoteGroupTests(unittest.TestCase):
                 code, err = self.vote("simulate", "--endpoint", "http://gql/graphql", *form, "--force")
                 self.assertEqual(code, 0, err)
                 build.assert_called_once_with("elector", folder)
-                self.assertIn(f"elector code: {name} compiles to {'2d' * 32}", err)
+                # The engine prints the hash of the code it is given; evernode prints none of its own.
+                self.assertNotIn("elector code:", err)
         first, second, third = self.calls()
         self.assertEqual(first["argv"][3:], ["--elector-code", f"@{files[0]}", "--force"])
         self.assertEqual(second["argv"][3:], [f"--elector-code=@{files[1]}", "--force"])
@@ -196,8 +197,9 @@ class VoteGroupTests(unittest.TestCase):
         self.assertFalse(any(item.exists() or item.parent.exists() for item in files))
 
     def test_an_elector_that_does_not_compile_never_reaches_the_engine(self):
-        # no output at all, and a code hash with no code after it
-        for output in ("", json.dumps({"codeHash": "2d" * 32}) + "\n"):
+        # No output, output that is not base64, and a line before the code: the compile prints the code alone.
+        boc = base64.b64encode(b"code").decode()
+        for output in ("", "not base64!", json.dumps({"codeHash": "2d" * 32}) + "\n" + boc):
             with self.subTest(output=output), \
                     patch("evernode.compilers.func.build_image", return_value=("local/evernode-elector-tools:x", False)), \
                     patch("evernode.compilers.run", side_effect=self.elector_compile(output=output)):

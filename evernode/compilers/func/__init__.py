@@ -11,8 +11,10 @@ pinned there. The Dockerfile builds a contract's image around it.
 """
 
 import json
+import os
 from pathlib import Path
 import shutil
+import stat
 import tempfile
 
 from ... import docker, process, storage
@@ -54,7 +56,8 @@ def stage(source, context):
 
     A contract folder may hold more: node_modules from a local install, with symlinks
     and hundreds of megabytes, or a developer's scratch files. None of it may reach
-    the image or decide its tag.
+    the image or decide its tag. What is copied must be files and folders only
+    (refuse_links).
     """
     if not (source / "contracts").is_dir():
         raise process.OperationError(f"{source} has no contracts/ folder, so it is not a FunC contract")
@@ -65,7 +68,29 @@ def stage(source, context):
     (context / "contract").mkdir()
     for name in CONTRACT_FILES:
         item = source / name
+        if not os.path.lexists(item):
+            continue
+        refuse_links(item)
+        # The copies keep a link as a link instead of following it, so the tag's fingerprint
+        # would refuse one made inside the folder after the check.
         if item.is_dir():
-            shutil.copytree(item, context / "contract" / name)
-        elif item.is_file():
-            shutil.copyfile(item, context / "contract" / name)
+            shutil.copytree(item, context / "contract" / name, symlinks=True)
+        else:
+            shutil.copyfile(item, context / "contract" / name, follow_symlinks=False)
+
+
+def refuse_links(path):
+    """Refuse PATH, or anything in it, that is not a regular file or a folder, naming it.
+
+    A link points outside the folder: followed, it would bring a file from anywhere on
+    this host into the image. A pipe or a device holds no source.
+    """
+    mode = path.lstat().st_mode
+    if stat.S_ISDIR(mode):
+        for item in sorted(path.iterdir()):
+            refuse_links(item)
+    elif not stat.S_ISREG(mode):
+        raise process.OperationError(
+            f"{path} is a link or a special file. A contract folder may hold only files and folders, "
+            "so that nothing from elsewhere on this host reaches the image"
+        )

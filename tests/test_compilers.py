@@ -7,6 +7,7 @@ image build repeats the same check.
 """
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -87,6 +88,32 @@ class StagingTests(unittest.TestCase):
             with self.assertRaises(process.OperationError) as caught:
                 staged(directory)
             self.assertIn("contracts/", str(caught.exception))
+
+    def test_a_link_or_a_special_file_in_the_contract_is_refused_by_its_path(self):
+        """A link could bring any file on this host into the image, and a pipe holds no source."""
+        with tempfile.TemporaryDirectory() as directory:
+            secret = Path(directory) / "secret"
+            secret.write_text("not a source\n")
+            cases = [
+                ("contracts/linked.fc", lambda path: path.symlink_to(secret)),
+                ("contracts/broken.fc", lambda path: path.symlink_to(Path(directory) / "nowhere")),
+                ("contracts/pipe.fc", os.mkfifo),
+                ("contracts", lambda path: path.symlink_to(POOL / "contracts", target_is_directory=True)),
+                ("tools/linked.cjs", lambda path: path.symlink_to(secret)),
+                ("PINNED.json", lambda path: path.symlink_to(secret)),
+            ]
+            for number, (name, make) in enumerate(cases):
+                with self.subTest(item=name):
+                    source = copy_of(POOL, Path(directory) / str(number))
+                    item = source / name
+                    if item.is_dir():
+                        shutil.rmtree(item)
+                    elif item.exists():
+                        item.unlink()
+                    make(item)
+                    with self.assertRaises(process.OperationError) as caught:
+                        staged(source)
+                    self.assertIn(f"{item} is a link or a special file", str(caught.exception))
 
 
 class ImageTests(unittest.TestCase):

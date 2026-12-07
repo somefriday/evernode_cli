@@ -51,7 +51,8 @@ Code: `denominator.handle_action`.
 **Logic**:
 
 1. Prepare builds the tools image, tagged by a fingerprint of everything it is built from, and runs
-   `PREPARE_PROGRAM` in it. The program compiles the contract with `compile.cjs`, which refuses any
+   `PREPARE_PROGRAM` in it. The source's `contracts/`, `tools/` and `PINNED.json` must hold files
+   and folders only: a link, or anything else, is refused by its path. The program compiles the contract with `compile.cjs`, which refuses any
    hash but the pinned one, then builds for each pool its StateInit, its address and a one-shot
    deployer with its trigger.
 2. Prepare refuses addresses that differ from deployed pools' unless `--new-contract`.

@@ -315,7 +315,8 @@ Command: [`nominator prepare`](../nominator/prepare.md). Code: `nominator.prepar
    (`nominator.resolve_contract_source`).
 2. Build the tools image from the FunC toolchain and the source's `contracts/`, `tools/` and
    `PINNED.json` (`compilers.func.build_image`), unless an image with the same fingerprint
-   exists. The build fails if the contract does not compile to the code hash in `PINNED.json`.
+   exists. They must hold files and folders only: a link, or anything else, is refused by its
+   path. The build fails if the contract does not compile to the code hash in `PINNED.json`.
 3. In that image, with no network, in a staging directory beside the node's contract files:
    1. `compile.cjs` compiles the contract into `code.boc` and refuses any hash but the pinned one;
    2. `tools/cells.cjs` builds the contract's initial state from the owner and the Safe, which
