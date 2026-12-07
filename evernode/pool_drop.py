@@ -164,7 +164,8 @@ def drop_depool(store, config):
         keys / "depool.keys.json",
         keys / "proxy0.addr",
         keys / "proxy1.addr",
-        keys / f"{name}_depool_deploy.boc",
+        # the deploy message and its log
+        *sorted(keys.glob(f"{name}_depool_deploy*")),
     ])
     _record(folder, {
         "dropped_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),

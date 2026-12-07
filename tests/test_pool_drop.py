@@ -50,6 +50,8 @@ class DepoolDropTests(unittest.TestCase):
             "depool.addr": DEPOOL,
             "depool.keys.json": "{}",
             "proxy0.addr": "-1:" + "c" * 64,
+            "validator01_depool_deploy.boc": "boc",
+            "validator01_depool_deploy_msg.log": "log",
             "validator01_1.keys.json": "{}",
         }.items():
             (self.keys / path).write_text(text)
@@ -133,7 +135,8 @@ class DepoolDropTests(unittest.TestCase):
         self.assertEqual((record["depool_address"], record["wallet_address"], record["setup_stage"]),
                          (DEPOOL, SAFE, "ready-for-elections"))
         self.assertEqual(sorted(record["files"]),
-                         ["DPKeys_validator01", "depool.addr", "depool.keys.json", "proxy0.addr"])
+                         ["DPKeys_validator01", "depool.addr", "depool.keys.json", "proxy0.addr",
+                          "validator01_depool_deploy.boc", "validator01_depool_deploy_msg.log"])
         result = json.loads(self.stdout[self.stdout.index("{"):])
         self.assertEqual((result["dropped"], result["kept_in"], result["next"]),
                          ("depool", str(folder), "evernode depool prepare -n validator01"))
