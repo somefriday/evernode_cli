@@ -198,7 +198,7 @@ enum Cmd {
         looping: LoopArgs,
     },
     /// Vote every round until the change takes effect; a change nobody registered is registered first, paid
-    /// from the payer (--from, or the net file's payer) after asking
+    /// from the payer after asking
     Run {
         #[arg(long)]
         net: PathBuf,
@@ -321,9 +321,8 @@ enum Cmd {
     /// The key pair ever-cli derives from a seed phrase (JSON: public, secret). The phrase is read from
     /// standard input: as a process argument, every user of the host could read it.
     KeyFromPhrase,
-    /// Make an EverWallet: a wallet file with a new key (or --secret) and its masterchain address. Send the
-    /// address some EVER and the wallet's first message deploys it. The account BOC with --balance is for a
-    /// test zerostate.
+    /// Make an EverWallet: a wallet file with a new key and its masterchain address. Send the address some EVER
+    /// and the wallet's first message deploys it. The account BOC with --balance is for a test zerostate.
     MintWallet {
         #[arg(long)]
         name: String,
@@ -383,8 +382,28 @@ impl std::fmt::Display for Stop {
 
 impl std::error::Error for Stop {}
 
+/// Set by evernode on every run of this binary. evernode shows this binary's help after its own, so the help
+/// then leaves out the options evernode sets itself or refuses, and names `evernode vote`.
+const UNDER_EVERNODE: &str = "EVERNODE_VOTE_WRAPPED";
+/// The options evernode sets itself (`--net`, `--lock`) or refuses (`--from`, `--secret`).
+const SET_BY_EVERNODE: [&str; 4] = ["net", "lock", "from", "secret"];
+
+/// The command line, with evernode's view of the help when evernode runs this binary.
+fn command(under_evernode: bool) -> clap::Command {
+    // evernode always passes --net, so it is not shown as required either: hidden options still show in the usage
+    // line while they are required
+    fn hide(cmd: clap::Command) -> clap::Command {
+        cmd.mut_args(|arg| if SET_BY_EVERNODE.contains(&arg.get_id().as_str()) { arg.hide(true).required(false) } else { arg })
+            .mut_subcommands(hide)
+    }
+    let cmd = <Cli as clap::CommandFactory>::command();
+    if under_evernode { hide(cmd.bin_name("evernode vote")) } else { cmd }
+}
+
 fn main() -> Result<()> {
-    match Cli::parse().cmd {
+    let matches = command(std::env::var_os(UNDER_EVERNODE).is_some()).get_matches();
+    let cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    match cli.cmd {
         Cmd::BurnKey { label } => {
             let (key, counter) = burn::derive(&label);
             println!("label:   {label}");
@@ -681,3 +700,31 @@ pub fn wait_for(timeout: Duration, mut check: impl FnMut() -> Result<bool>) -> R
     bail!("timed out after {timeout:?}")
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The help of `subcommand`, as evernode shows it or as a direct run does.
+    fn help(under_evernode: bool, subcommand: &str) -> String {
+        let mut cmd = command(under_evernode);
+        cmd.build();
+        cmd.find_subcommand_mut(subcommand).expect("a subcommand").render_help().to_string()
+    }
+
+    /// evernode shows this binary's help after its own: there it leaves out the options evernode sets itself or
+    /// refuses, and names `evernode vote`. Run directly, it shows them.
+    #[test]
+    fn the_help_under_evernode_leaves_out_what_evernode_sets_or_refuses() {
+        for subcommand in ["propose", "cast", "run", "burn", "status", "simulate", "param", "check-elector", "mint-wallet", "burn-key"] {
+            let shown = help(true, subcommand);
+            for option in ["--net", "--lock", "--from", "--secret"] {
+                assert!(!shown.contains(option), "{subcommand} shows {option} under evernode:\n{shown}");
+            }
+            assert!(shown.contains(&format!("evernode vote {subcommand}")), "{shown}");
+        }
+        let direct = help(false, "propose");
+        assert!(["--net <NET>", "--from <FROM>", "--lock <FILE>"].iter().all(|o| direct.contains(o)), "{direct}");
+        assert!(help(false, "mint-wallet").contains("--secret <SECRET>"));
+    }
+}

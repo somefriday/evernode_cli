@@ -26,7 +26,7 @@ if args == ["--version"]:
     sys.exit(0)
 net = json.load(open(args[args.index("--net") + 1])) if "--net" in args else None
 with open(os.environ["FAKE_ENGINE_LOG"], "a") as log:
-    log.write(json.dumps({"argv": args, "net": net}) + "\\n")
+    log.write(json.dumps({"argv": args, "net": net, "wrapped": os.environ.get("EVERNODE_VOTE_WRAPPED")}) + "\\n")
 sys.exit(int(os.environ.get("FAKE_ENGINE_EXIT", "0")))
 """.replace("@VERSION@", voting.ENGINE_VERSION)
 PROPOSAL = "ab" * 32
@@ -456,6 +456,16 @@ class VoteGroupTests(unittest.TestCase):
         self.assertNotIn("abandon", wallet.read_text())
         self.assertEqual(refused, 1)
         self.assertIn("holds no key, so its seed phrase is asked in a terminal", err)
+
+    def test_every_engine_run_is_marked_as_evernode_s(self):
+        """The engine's help, shown after evernode's, then leaves out the options evernode sets or refuses."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.vote("propose", "--help")
+            self.vote("mint-wallet", "--name", "payer")
+        self.vote("status", "--endpoint", "u")
+        self.assertEqual([call["wrapped"] for call in self.calls()], ["1", "1", "1"])
+        self.assertEqual(voting.ENGINE_WRAPPED, "EVERNODE_VOTE_WRAPPED")
 
     def test_the_engine_answers_for_itself(self):
         with patch.dict(os.environ, {"FAKE_ENGINE_EXIT": "3"}):

@@ -43,7 +43,10 @@ from .compilers import func
 
 ENGINE = "evernode-vote"
 # The engine release this module speaks to; vote/Cargo.toml has the same version.
-ENGINE_VERSION = "0.2.12"
+ENGINE_VERSION = "0.2.13"
+# Set on every engine run: the engine's help then leaves out --net, --lock, --from and
+# --secret, which evernode sets itself or refuses (REFUSED_OPTIONS).
+ENGINE_WRAPPED = "EVERNODE_VOTE_WRAPPED"
 # host setup builds it from the vote/ sources this package carries.
 INSTALL = "sudo evernode host setup"
 # Commands that read neither the chain nor a key, and those that sign votes.
@@ -578,18 +581,21 @@ def run_engine(engine, command, rest, net=None):
     """Run one engine command in the operator's terminal; return its exit code.
 
     The network description goes through a pipe that the engine reads as its
-    net file, /dev/fd/N.
+    net file, /dev/fd/N. ENGINE_WRAPPED tells the engine evernode runs it: its
+    help then leaves out the options evernode sets itself or refuses.
     """
     # What evernode printed comes first; the engine writes to the same terminal.
     sys.stdout.flush()
+    environment = dict(os.environ, **{ENGINE_WRAPPED: "1"})
     if net is None:
-        child = subprocess.Popen([engine, command, *rest])
+        child = subprocess.Popen([engine, command, *rest], env=environment)
     else:
         read, write = os.pipe()
         try:
             child = subprocess.Popen(
                 [engine, command, "--net", f"/dev/fd/{read}", *rest],
                 pass_fds=(read,),
+                env=environment,
             )
         except BaseException:
             os.close(write)

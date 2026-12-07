@@ -63,7 +63,8 @@ Code: `voting.handle_vote`, `voting.run_engine`.
    - The engine gets the code as `@FILE`, in a temporary directory that is removed when the engine
      ends.
 10. Start the engine with `--net /dev/fd/N` and write the description into that pipe
-    ([SEC-4](properties.md#sec-4)).
+    ([SEC-4](properties.md#sec-4)). Every run gets `EVERNODE_VOTE_WRAPPED=1` (`voting.ENGINE_WRAPPED`): the
+    engine's help, shown after evernode's, then leaves out the options of step 1.
 11. The engine prints to the operator's terminal. Its exit code is evernode's.
 
 `vote status` run as root adds the proposals joined on this host.

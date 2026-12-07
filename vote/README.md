@@ -314,7 +314,9 @@ a seed phrase or an endpoint's project key never shows in an argument or the eng
 the engine's errors never name the endpoint's URL. A joined
 proposal's endpoint is kept in the root-only vote store while the proposal is open, and dropped when it
 ends. `--endpoint` and `--yes` are evernode's own (`--yes` is passed on to a paying `propose`); every other
-option passes through unchanged; `--net`, `--secret`, `--lock` and `--from` are refused.
+option passes through unchanged; `--net`, `--secret`, `--lock` and `--from` are refused. evernode sets
+`EVERNODE_VOTE_WRAPPED=1` on every run: this binary's help, which evernode shows after its own, then leaves out
+those four options and names `evernode vote`. Run directly, its help lists them.
 
 - **`-n NAME`, `--all`** (root): the node's key ring, `/var/lib/ever-validator/nodes/<node>/node_cfg/config.json`,
   read in place after evernode's checks (no symlink, root's, mode 0600). ever-node rewrites it at every
