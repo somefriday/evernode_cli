@@ -14,13 +14,13 @@ import os
 import shutil
 import textwrap
 
-from . import elections, process, scripts, storage, ui, wallets
+from . import configuration, elections, nominator, process, scripts, storage, ui, wallets
 
 # The setup actions this module answers.
-ACTIONS = (("depool", "drop"),)
+ACTIONS = (("depool", "drop"), ("nominator", "drop"))
 
 # What the warning calls each type's pool.
-POOL_NAMES = {"depool": "DePool"}
+POOL_NAMES = {"depool": "DePool", "nominator": "nominator contract"}
 
 WARNING = (
     "Dropping the {pool} makes evernode forget it. Everything it holds stays in it: your stake, "
@@ -31,6 +31,8 @@ WARNING = (
 
 # The stages at which a node has a DePool evernode made (depool prepare), and can drop it.
 DEPOOL_STAGES = ("depool-prepared", "depool-deployed", "ready-for-elections")
+# The stages at which a nominator node has a contract recorded (nominator prepare).
+NOMINATOR_STAGES = ("nominator-prepared", *nominator.CONTRACT_STAGES)
 
 
 def question(kind):
@@ -41,7 +43,7 @@ def question(kind):
 def warn(store, config, kind):
     """Refuse a node that has no KIND pool to drop; else print what its pool is and holds, then the red
     warning. KIND is the command's group, which the node's validator type must match."""
-    facts = {"depool": _depool_facts}[kind](store, config)
+    facts = {"depool": _depool_facts, "nominator": _nominator_facts}[kind](store, config)
     for line in facts:
         print(line)
     ui.alarm(textwrap.wrap(WARNING.format(pool=POOL_NAMES[kind]), 76))
@@ -60,9 +62,17 @@ def _tokens(nano):
     return f"{nano / 1e9:,.9f}".rstrip("0").rstrip(".")
 
 
+def _require_type(config, kind):
+    """Refuse a node whose validator type is not KIND, naming the command for its own pool, if it has one."""
+    actual = configuration.validator_type(config)
+    if actual != kind:
+        hint = f": drop its pool with evernode {actual} drop" if actual in POOL_NAMES else ", which has no pool to drop"
+        raise process.OperationError(f"{config['name']} is a {actual} validator{hint}")
+
+
 def _require_depool(config):
     """The node's DePool profile, if it has a DePool evernode made; else refused."""
-    wallets.require_validator_type(config, "depool", "stake")
+    _require_type(config, "depool")
     profile = wallets.node_wallet_profile(config)
     if profile["mode"] != "new":
         raise process.OperationError(
@@ -171,4 +181,71 @@ def drop_depool(store, config):
         "kept_in": str(folder),
         "stage": config["setup_stage"],
         "next": f"evernode depool prepare -n {name}",
+    }
+
+
+def _require_nominator(config):
+    """The node's nominator contract address, if it has one recorded; else refused."""
+    _require_type(config, "nominator")
+    address = (config.get("settings") or {}).get("NOMINATOR_ADDR")
+    if config.get("setup_stage") not in NOMINATOR_STAGES or not address:
+        raise process.OperationError(
+            f"{config['name']} has no nominator contract to drop: it is at stage {config.get('setup_stage')}"
+        )
+    return address
+
+
+def _nominator_facts(store, config):
+    """What the operator reads before the question: the contract, its owner, and what it holds as read now."""
+    address = _require_nominator(config)
+    owner = (config.get("nominator") or {}).get("owner")
+    lines = [f"{config['name']}'s nominator contract: {address}", f"  Its owner: {owner or 'unknown'}."]
+    try:
+        found = nominator.info(store, config)
+    except process.OperationError as exc:
+        status = _account_status(store, config, address)
+        return [*lines, f"  It could not be read ({exc}); its account is {status}."]
+    lines += [
+        f"  Its state: {found.get('state') or 'unknown'}; its liquid balance: "
+        f"{_tokens(_number(found.get('liquid_nanotokens')))} tokens.",
+        f"  At the elector to recover: {_tokens(_number(found.get('recoverable_nanotokens')))} tokens; "
+        f"stakes there: {json.dumps(found.get('at_elector'))}; open bid: {json.dumps(found.get('open_bid'))}.",
+    ]
+    return lines
+
+
+def drop_nominator(store, config):
+    """Forget the node's nominator contract. Its prepared files and a record of it move into the archive,
+    the contract's settings are cleared from the node and its env.sh, and the stage goes back to where
+    nominator prepare runs. The same owner and Safe give the same contract address again."""
+    address = _require_nominator(config)
+    name = config["name"]
+    elections.disable_node_election_schedule(name)
+    folder = _archive(store, config, "nominator")
+    moved = _keep(folder, [store.node_directory(name) / nominator.WORK_SUBDIRECTORY])
+    settings = dict(config.get("settings") or {})
+    _record(folder, {
+        "dropped_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+        "validator_type": "nominator",
+        "nominator_address": address,
+        "nominator": config.get("nominator"),
+        "settings": {key: settings.get(key) for key in ("NOMINATOR_ADDR", "NOMINATOR_TOOLS_IMAGE", "NOMINATOR_RESERVE")},
+        "tools_image": config.get("nominator_tools_image"),
+        "setup_stage": config.get("setup_stage"),
+        "files": moved,
+    })
+    cleared = {key: configuration.DEFAULT_ENVIRONMENT[key] for key in ("NOMINATOR_ADDR", "NOMINATOR_TOOLS_IMAGE", "NOMINATOR_RESERVE")}
+    config["settings"] = dict(settings, **cleared)
+    config.pop("nominator", None)
+    config.pop("nominator_tools_image", None)
+    configuration.write_node_environment(store.node_directory(name) / "scripts" / "env.sh", cleared)
+    mode = wallets.node_wallet_profile(config)["mode"]
+    config["setup_stage"] = "wallet-deployed" if mode == "new" else "imported"
+    return config, {
+        "dropped": "nominator",
+        "nominator_address": address,
+        "kept_in": str(folder),
+        "stage": config["setup_stage"],
+        "next": f"evernode nominator prepare -n {name}",
+        "note": "With the same owner and Safe, nominator prepare derives the same contract address again",
     }

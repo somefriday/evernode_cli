@@ -152,7 +152,7 @@ class DepoolDropTests(unittest.TestCase):
 
     def test_nothing_to_drop_is_refused_before_anything_changes(self):
         cases = [
-            (depool_node(validator_type="solo", depool=None), "This node is a solo validator"),
+            (depool_node(validator_type="solo", depool=None), "validator01 is a solo validator, which has no pool to drop"),
             (depool_node(stage="wallet-deployed", depool=None), "has no DePool to drop: it is at stage wallet-deployed"),
             (depool_node(mode="import", stage="imported"), "was imported (depool verify)"),
         ]
@@ -168,3 +168,103 @@ class DepoolDropTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+NOMINATOR = "-1:" + "e" * 64
+OWNER = "-1:" + "f" * 64
+
+
+def nominator_node(stage="ready-for-elections", mode="new"):
+    config = depool_node(stage=stage, mode=mode, validator_type="nominator", depool=None)
+    config["wallet"]["wallet_address"] = "-1:" + "a" * 64
+    config["settings"] = {"NOMINATOR_ADDR": NOMINATOR, "NOMINATOR_TOOLS_IMAGE": "local/evernode-nominator-tools:x",
+                          "NOMINATOR_RESERVE": 1000000000, "MSIG_FIX_STAKE": 50000}
+    config["nominator"] = {"address": NOMINATOR, "owner": OWNER, "hot_wallet": config["wallet"]["wallet_address"]}
+    config["nominator_tools_image"] = "local/evernode-nominator-tools:x"
+    return config
+
+
+class NominatorDropTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.node = self.tmp / "nodes" / "validator01"
+        (self.node / "elections" / "nominator").mkdir(parents=True)
+        (self.node / "scripts").mkdir()
+        self.node.chmod(0o700)
+        (self.node / "elections" / "nominator" / "manifest.json").write_text('{"address": "%s"}' % NOMINATOR)
+        (self.node / "scripts" / "env.sh").write_text(
+            f"export NOMINATOR_ADDR={NOMINATOR}\nexport NOMINATOR_TOOLS_IMAGE=local/evernode-nominator-tools:x\n"
+            "export NOMINATOR_RESERVE=1000000000\nexport MSIG_FIX_STAKE=50000\n")
+
+    def drop(self, *flags, config=None, found=None):
+        store = MagicMock()
+        store.node_directory.side_effect = lambda name: self.tmp / "nodes" / name
+        store.load_node_config.return_value = config or nominator_node()
+        reading = found if found is not None else {"state": "Active", "liquid_nanotokens": "10372000000000",
+                                                   "recoverable_nanotokens": "0", "at_elector": [], "open_bid": None}
+        with (
+            patch("evernode.cli.require_root_privileges"),
+            patch("evernode.cli.storage.NodeStateStore", return_value=store),
+            patch("evernode.setup_actions.elections.hold_election_lock"),
+            patch("evernode.pool_drop.elections.disable_node_election_schedule") as schedule,
+            patch("evernode.scripts.read_account_status", return_value="Active"),
+            patch("evernode.pool_drop.nominator.info",
+                  side_effect=reading if isinstance(reading, Exception) else None,
+                  return_value=None if isinstance(reading, Exception) else reading),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            code = cli.main(["nominator", "drop", "-n", "validator01", *flags])
+        saved = store.save_node_config.call_args.args[0] if store.save_node_config.called else None
+        return code, output.getvalue() + errors.getvalue(), saved, schedule
+
+    def test_yes_drops_the_contract_keeps_its_files_and_clears_the_node(self):
+        code, out, saved, schedule = self.drop("--yes")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"validator01's nominator contract: {NOMINATOR}", out)
+        self.assertIn(f"Its owner: {OWNER}.", out)
+        self.assertIn("its liquid balance: 10,372 tokens.", out)
+        self.assertIn("Dropping the nominator contract makes evernode forget it", unframed(out))
+        schedule.assert_called_once_with("validator01")
+        [folder] = sorted((self.node / "dropped").iterdir())
+        self.assertTrue(folder.name.endswith("-nominator"))
+        self.assertTrue((folder / "nominator" / "manifest.json").exists())
+        self.assertFalse((self.node / "elections" / "nominator").exists())
+        record = json.loads((folder / "record.json").read_text())
+        self.assertEqual((record["nominator_address"], record["nominator"]["owner"], record["files"]),
+                         (NOMINATOR, OWNER, ["nominator"]))
+        self.assertEqual(saved["setup_stage"], "wallet-deployed")
+        self.assertNotIn("nominator", saved)
+        self.assertNotIn("nominator_tools_image", saved)
+        self.assertEqual((saved["settings"]["NOMINATOR_ADDR"], saved["settings"]["NOMINATOR_TOOLS_IMAGE"]), ("", ""))
+        self.assertEqual(saved["settings"]["MSIG_FIX_STAKE"], 50000, "the stake setting stays")
+        env = (self.node / "scripts" / "env.sh").read_text()
+        self.assertIn("export NOMINATOR_ADDR=''", env)
+        self.assertIn("export NOMINATOR_TOOLS_IMAGE=''", env)
+        self.assertIn("export MSIG_FIX_STAKE=50000", env)
+        self.assertIn("the same contract address again", out)
+
+    def test_an_imported_node_goes_back_to_imported(self):
+        code, out, saved, _ = self.drop("--yes", config=nominator_node(mode="import"))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(saved["setup_stage"], "imported")
+
+    def test_a_contract_that_cannot_be_read_is_dropped_after_saying_so(self):
+        code, out, saved, _ = self.drop("--yes", found=process.OperationError("no answer"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("It could not be read (no answer); its account is Active.", out)
+        self.assertEqual(saved["setup_stage"], "wallet-deployed")
+
+    def test_nothing_to_drop_is_refused(self):
+        cases = [
+            (depool_node(), "validator01 is a depool validator: drop its pool with evernode depool drop"),
+            (nominator_node(stage="wallet-deployed"), "has no nominator contract to drop: it is at stage wallet-deployed"),
+        ]
+        for config, refused in cases:
+            with self.subTest(refused=refused):
+                code, out, saved, schedule = self.drop("--yes", config=config)
+                self.assertEqual(code, 1)
+                self.assertIn(refused, out)
+                self.assertIsNone(saved)
+                schedule.assert_not_called()

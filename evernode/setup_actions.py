@@ -328,6 +328,8 @@ def handle_setup_action(store, args):
             result_config, result = wallets.depool_deploy(store, config)
         elif action == ("depool", "drop"):
             result_config, result = pool_drop.drop_depool(store, config)
+        elif action == ("nominator", "drop"):
+            result_config, result = pool_drop.drop_nominator(store, config)
         elif action == ("depool", "stake-initial"):
             result_config, result = wallets.depool_stake_initial(store, config)
         elif action == ("depool", "verify"):

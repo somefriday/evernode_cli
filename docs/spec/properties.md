@@ -478,7 +478,8 @@ Read-only commands (`depool info`, `stake status`, `nominator info`, `denominato
   under the node's operation and election locks. The Safe's keys stay where they are.
 - **Why.** What the pool holds stays on chain, and recovering it can need the pool's own key, such
   as a DePool's. A run that bid through a pool being forgotten would stake into it again.
-- **Enforced by.** `pool_drop.drop_depool`, `pool_drop._keep`, `setup_actions.ELECTION_LOCKED_ACTIONS`.
+- **Enforced by.** `pool_drop.drop_depool`, `pool_drop.drop_nominator`, `pool_drop._keep`,
+  `setup_actions.ELECTION_LOCKED_ACTIONS`.
 - **Checked by.** `tests/test_pool_drop.py`.
 
 ## Operations from the Safe

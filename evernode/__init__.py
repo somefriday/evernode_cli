@@ -1,3 +1,3 @@
 """Build and manage isolated Everscale validator nodes."""
 
-__version__ = "0.6.24"
+__version__ = "0.6.25"

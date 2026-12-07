@@ -41,7 +41,7 @@ KIT_ENV = KIT / "scripts" / "env.sh"
 NEW_KIT_FILES = {"scripts/denominator_cycle.sh"}
 # The help pages that name every type or every group, and so must gain the new one, and the pool
 # groups, which gained a drop command later.
-GROWING_HELP = {"evernode", "evernode node setup", "evernode depool"}
+GROWING_HELP = {"evernode", "evernode node setup", "evernode depool", "evernode nominator"}
 
 SAFE_MC = "-1:" + "a" * 64
 SAFE_BC = "0:" + "a" * 64

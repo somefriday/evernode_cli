@@ -433,3 +433,32 @@ is next.
 
 A contract that differs from the manifest is refused, and each difference is named. Do not fund
 it.
+
+### Drop the contract
+
+Command: [`nominator drop`](../nominator/drop.md). Code: `pool_drop.drop_nominator`, with the shared
+warning and question of [Drop the DePool](#drop-the-depool).
+
+**Requires**
+
+- Validator type `nominator`, a contract address in the settings, and stage `nominator-prepared`
+  or later. Not the node's console.
+
+**Logic**
+
+1. Read the contract (`nominator.info`) and print its address, its owner, its liquid balance, what
+   the elector holds for it and any open bid, or that it could not be read and its account's
+   state.
+2. The red warning and the question "Are you sure you want to drop nominator?", as for a DePool.
+3. Under the node's operation and election locks: remove the node's election schedule.
+4. Move `elections/nominator/`, the contract's prepared files, into a new folder,
+   `nodes/NAME/dropped/<UTC time>-nominator/`, with `record.json`: the contract, its owner, its
+   settings, the tools image and the stage ([SETUP-7](properties.md#setup-7)).
+5. Clear `NOMINATOR_ADDR`, `NOMINATOR_TOOLS_IMAGE` and `NOMINATOR_RESERVE` back to their defaults in
+   the settings and in `env.sh`, and drop the node's record of the contract and its tools image.
+6. The stage becomes `wallet-deployed`, or `imported` for an imported node.
+
+**Result**
+
+The node can prepare a contract again. Its address follows from the code, the owner and the Safe,
+so with the same owner `nominator prepare` derives the same contract, with what it holds.

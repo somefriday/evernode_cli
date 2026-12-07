@@ -508,6 +508,13 @@ def build_argument_parser():
     q = nominator.add_parser("info", help="Where this validator's money is")
     q.add_argument("-n", "--name", required=True)
     q = nominator.add_parser(
+        "drop",
+        help="Forget this node's nominator contract, so that nominator prepare makes "
+        "another; what the contract holds stays in it",
+    )
+    q.add_argument("-n", "--name", required=True)
+    q.add_argument("--yes", action="store_true", help="Drop without the question; the warning still shows")
+    q = nominator.add_parser(
         "withdraw", help="Prepare an owner withdrawal; signing happens elsewhere"
     )
     q.add_argument("-n", "--name", required=True)
