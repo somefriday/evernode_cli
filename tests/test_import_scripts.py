@@ -182,12 +182,38 @@ else:
                 with patch.dict(os.environ, {"TEST_ACCOUNT_STATES": "Uninit"}), patch(
                     "evernode.wallets.scripts.wait_for_active_account",
                     side_effect=process.OperationError("not active yet"),
-                ) as awaited:
+                ) as awaited, patch("evernode.nodes.has_chain_parameter", return_value=True):
                     with self.assertRaises(process.OperationError):
                         action(self.store, config)
                 awaited.assert_called_once()
                 self.assertEqual(awaited.call_args.args[2], config["wallet"][field])
                 self.assertEqual(config["setup_stage"], stage)
+
+    def test_a_depool_is_not_deployed_before_the_networks_first_validator_set_switch(self):
+        """Its constructor reads config param 32: without it the account would be active and never work."""
+        ran = self.root / "deploy.ran"
+        (self.script_dir / "DePool_deploy.sh").write_text(f"touch {ran}\nexit 0\n")
+        config = dict(
+            self.config,
+            setup_stage="depool-prepared",
+            wallet={
+                "mode": "new",
+                "custodians": 3,
+                "required_signatures": 2,
+                "wallet_address": self.address,
+                "depool_address": "0:" + "b" * 64,
+            },
+        )
+        with patch.dict(os.environ, {"TEST_ACCOUNT_STATES": "Uninit"}), patch(
+            "evernode.nodes.has_chain_parameter", return_value=False
+        ) as previous_set:
+            with self.assertRaises(process.OperationError) as caught:
+                wallets.depool_deploy(self.store, config)
+        previous_set.assert_called_once_with(config, 32)
+        self.assertIn("no config param 32", str(caught.exception))
+        self.assertIn("Nothing was sent. Deploy it after the network's first validator-set switch", str(caught.exception))
+        self.assertFalse(ran.exists())
+        self.assertEqual(config["setup_stage"], "depool-prepared")
 
     def test_the_account_status_is_read_the_way_the_kit_reads_it(self):
         for state in ("Active", "Uninit"):

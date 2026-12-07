@@ -98,6 +98,12 @@ def fetch_chain_parameter(config, number):
     return parameter
 
 
+def has_chain_parameter(config, number):
+    """Whether the network's configuration holds parameter NUMBER, read through this node's console.
+    A console that cannot be read raises, as for fetch_chain_parameter."""
+    return isinstance(_run_console(config, f"getconfig {number}").get(f"p{number}"), dict)
+
+
 def fetch_special_address(config, number):
     """The masterchain account a configuration parameter names: 0 is the config
     contract, 1 the elector. The console reports it as bare hex."""

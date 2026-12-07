@@ -691,14 +691,14 @@ def depool_prepare(store, config):
 def depool_deploy(store, config):
     require_validator_type(config, "depool", "stake")
     profile = _require_stage(config, "new", "depool-prepared")
-    _deploy_once(
-        store,
-        config,
-        profile["depool_address"],
-        lambda: scripts.execute_validator_script(
+
+    def deploy():
+        require_previous_validator_set(config)
+        scripts.execute_validator_script(
             store, config, "DePool_deploy.sh", timeout=600, sensitive=True
-        ),
-    )
+        )
+
+    _deploy_once(store, config, profile["depool_address"], deploy)
     scripts.wait_for_active_account(
         store, config, profile["depool_address"], "DePool"
     )
@@ -708,6 +708,22 @@ def depool_deploy(store, config):
         "stage": config["setup_stage"],
         "next": f"Run: evernode depool stake-initial -n {config['name']}",
     }
+
+
+def require_previous_validator_set(config):
+    """Refuse a DePool deploy on a network that has had no validator-set switch yet.
+
+    The DePool's constructor reads config param 32, the previous validator set, which a new network has
+    only after its first switch. Deployed before that, the constructor fails while the account still
+    becomes active: a DePool that can never work, and the tokens sent to deploy it lost with it."""
+    from . import nodes  # nodes reaches the console; imported here, where it is needed
+
+    if not nodes.has_chain_parameter(config, 32):
+        raise process.OperationError(
+            "This network has had no validator-set switch yet, so it has no config param 32, which the "
+            "DePool's constructor reads: deployed now, the DePool would be active and never work. Nothing "
+            "was sent. Deploy it after the network's first validator-set switch"
+        )
 
 
 def require_constructed_depool(store, config, profile):

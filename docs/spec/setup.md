@@ -236,12 +236,15 @@ Command: [`depool deploy`](../depool/deploy.md). Code: `wallets.depool_deploy`,
 
 **Logic**
 
-1. Read the account. If it is already active, skip step 2.
-2. `DePool_deploy.sh` builds the deploy message with the terms from the settings and sends it.
-3. Wait up to 240 s for the account to become active.
-4. Read the DePool. It must name this node's Safe as its validator wallet
+1. Read the account. If it is already active, skip steps 2 and 3.
+2. Read config param 32 through the node (`wallets.require_previous_validator_set`). A network that
+   has had no validator-set switch yet has none, and the DePool's constructor reads it: refuse,
+   sending nothing.
+3. `DePool_deploy.sh` builds the deploy message with the terms from the settings and sends it.
+4. Wait up to 240 s for the account to become active.
+5. Read the DePool. It must name this node's Safe as its validator wallet
    ([SETUP-2](properties.md#setup-2), `wallets.require_constructed_depool`).
-5. The stage becomes `depool-deployed`.
+6. The stage becomes `depool-deployed`.
 
 **On failure**
 

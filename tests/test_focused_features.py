@@ -968,6 +968,9 @@ class FocusedFeatureTests(unittest.TestCase):
             # Checking and funding the DePool's proxies is covered separately (ELECT-7, ELECT-8).
             "evernode.wallets.fund_proxies"
         ), patch(
+            # A network with a previous validator set: the check before a DePool deploy is covered separately.
+            "evernode.nodes.has_chain_parameter", return_value=True
+        ), patch(
             # Waiting for a deployed contract to appear is covered separately.
             "evernode.wallets.scripts.wait_for_active_account"
         ) as awaited, patch(
@@ -1014,7 +1017,7 @@ class FocusedFeatureTests(unittest.TestCase):
         config = make_node_configuration("validator", wallet=dict(profile), setup_stage="depool-prepared")
         with patch("evernode.wallets.scripts.execute_validator_script"), patch(
             "evernode.wallets.scripts.read_account_status", return_value="Uninit"
-        ), patch(
+        ), patch("evernode.nodes.has_chain_parameter", return_value=True), patch(
             "evernode.wallets.scripts.wait_for_active_account"
         ), patch(
             "evernode.wallets.scripts.verify_imported_depool",
