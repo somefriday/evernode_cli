@@ -251,7 +251,7 @@ entry per proposal joined on this host, open or ended.
 | `proposal`                              | the proposal's hash                                           |
 | `state`                                 | `open`, `applied`, `not applied` or `left`                    |
 | `joined_at`, `ended_at`                 | Unix times                                                    |
-| `nodes`, `keyrings`                     | the managed nodes and other key rings that vote               |
+| `nodes`, `keyrings`, `controls`         | the managed nodes, other key rings, and the `console.json` files of nodes that sign for themselves |
 | `endpoint`                              | the GraphQL endpoint; removed when the proposal ends          |
 | `next_pass_at`                          | when the next pass is due                                     |
 | `votes`                                 | every vote counted: round, node, validator index, key, transaction, times |

@@ -194,6 +194,15 @@ sudo docker exec CONTAINER chmod 600 /PATH/TO/config.json
 sudo evernode vote join --keyring CONTAINER:/PATH/TO/config.json --proposal HASH
 ```
 
+To keep the validator keys on the node, let the node sign through its control
+server, with the `console.json` its console connects with. The control server
+must be reachable from this host at the address in that file.
+
+```bash
+sudo chmod 600 /PATH/TO/console.json
+sudo evernode vote join --control /PATH/TO/console.json --proposal HASH
+```
+
 ## Messages and what they mean
 
 | You see                                                             | What it means                                                             |

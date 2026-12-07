@@ -630,6 +630,14 @@ def build_vote_schedule_parser(command):
             help="Vote with another node's config.json, or CONTAINER:/PATH inside a container",
         )
         p.add_argument(
+            "--control",
+            action="append",
+            default=[],
+            metavar="FILE",
+            help="Vote through another node's control server, with its console.json: "
+            "the node signs, and its keys never leave it",
+        )
+        p.add_argument(
             "--endpoint",
             metavar="URL",
             help="GraphQL endpoint; default: the one the proposal was joined with, "

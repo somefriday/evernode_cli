@@ -683,8 +683,46 @@ class ScheduleTests(unittest.TestCase):
     def test_join_needs_a_key_to_vote_with(self):
         code, _, err = self.run_vote("join", "--endpoint", "http://gql", "--proposal", PROPOSAL, "--yes")
         self.assertEqual(code, 1)
-        self.assertIn("-n NAME, --all for every managed node, or --keyring PATH", err)
+        self.assertIn("-n NAME, --all for every managed node, or --keyring PATH or --control FILE", err)
         self.assertEqual(self.calls(), [])
+
+    def console_file(self, mode=0o600):
+        path = self.tmp / "console.json"
+        path.write_text(json.dumps({"config": {"server_address": "127.0.0.1:3030"}}))
+        path.chmod(mode)
+        return path
+
+    def test_a_node_evernode_does_not_manage_signs_through_its_control_server_at_every_pass(self):
+        path = self.console_file()
+        now = int(time.time())
+        self.reply({"report": report(next_pass_at=now)}, {"report": report(next_pass_at=now - 1)})
+        code, out, _ = self.run_vote(
+            "join", "--control", str(path), "--endpoint", "http://gql", "--proposal", PROPOSAL, "--yes",
+        )
+        self.assertEqual(code, 0, out)
+        # the file is named, never read or copied: the engine asks the node, which signs with its own keys
+        preview, first = self.calls()
+        self.assertEqual(preview["net"]["nodes"], [{"name": str(path), "control": str(path)}])
+        self.assertEqual(first["net"]["nodes"], preview["net"]["nodes"])
+        [entry] = self.stored()
+        self.assertEqual((entry["nodes"], entry["keyrings"], entry["controls"]), ([], [], [str(path)]))
+        self.reply({"report": report(next_pass_at=now + 3600)})
+        self.run_vote("tick")
+        self.assertEqual(self.calls()[-1]["net"]["nodes"], [{"name": str(path), "control": str(path)}])
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown):
+            vote_schedule.print_status(str(self.state))
+        self.assertIn(f"nodes {path};", shown.getvalue())
+
+    def test_a_control_file_other_users_can_read_is_refused_at_join(self):
+        path = self.console_file(mode=0o644)
+        code, _, err = self.run_vote(
+            "join", "--control", str(path), "--endpoint", "http://gql", "--proposal", PROPOSAL, "--yes",
+        )
+        self.assertEqual(code, 1)
+        self.assertIn(f"chmod 600 {path}", err)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((self.state / "voting" / "proposals.json").exists())
 
     def test_a_key_ring_that_holds_no_key_of_the_round_is_named(self):
         """On the test network a copy made before an election stopped voting

@@ -142,10 +142,10 @@ def proposal_hash(value):
 
 def join(store, options, proposal):
     """Show the proposal, ask, save it as open and due now, then vote at once."""
-    if not (options.name or options.all or options.keyring):
+    if not (options.name or options.all or options.keyring or options.control):
         raise process.OperationError(
             "Name the keys that vote: -n NAME, --all for every managed node, "
-            "or --keyring PATH for a node evernode does not manage"
+            "or --keyring PATH or --control FILE for a node evernode does not manage"
         )
     nodes = []
     if options.name or options.all:
@@ -155,6 +155,10 @@ def join(store, options, proposal):
     sources = [voting.key_ring_source(value) for value in options.keyring]
     for source in sources:
         voting.require_private_key_ring(source)
+    # A console file holds the console's secret key: the node signs, but whoever holds the file can ask it to.
+    controls = [str(Path(path).absolute()) for path in options.control]
+    for path in controls:
+        voting.require_private_file(Path(path))
     engine = voting.find_engine()
     # Joined already: the preview is held to what earlier passes read, as every tick is.
     joined = open_entry(store.load(), proposal)
@@ -164,7 +168,7 @@ def join(store, options, proposal):
     endpoint = voting.vote_endpoint(options, stored=stored, sends=True)
     voting.require_endpoint_network(store.state, endpoint, names)
     with external_key_rings(store, sources) as external:
-        net = {"endpoint": endpoint, "nodes": nodes + external}
+        net = {"endpoint": endpoint, "nodes": nodes + external + control_nodes(controls)}
         if joined is not None and joined.get("config_version") is not None:
             net["known"] = known(joined)
         # The engine's dry run shows the proposal in the terminal.
@@ -173,7 +177,8 @@ def join(store, options, proposal):
         raise process.OperationError(f"Nothing to join: {preview['result']}")
     ui.confirm_operation(
         options.yes,
-        f"Vote for {proposal[:12]} with {', '.join(names + sources)} now and in every round until it is decided?",
+        f"Vote for {proposal[:12]} with {', '.join(names + sources + controls)} now and in every round "
+        "until it is decided?",
     )
     now = int(time.time())
     with store.locked():
@@ -194,10 +199,10 @@ def join(store, options, proposal):
         else:
             given = ", through the endpoint given now" if options.endpoint else ""
             print(
-                f"{proposal[:12]} was joined already: it now votes with {', '.join(names + sources)} "
+                f"{proposal[:12]} was joined already: it now votes with {', '.join(names + sources + controls)} "
                 f"(before: {voters(entry)}){given}"
             )
-        entry.update(nodes=names, keyrings=sources, endpoint=endpoint, next_pass_at=now)
+        entry.update(nodes=names, keyrings=sources, controls=controls, endpoint=endpoint, next_pass_at=now)
         merge_report(entry, preview, now, record_pass=False)
         store.save(data)
         # The engine prints what the pass did; only a failure is told here.
@@ -322,9 +327,14 @@ def external_key_rings(store, sources, missing=None):
         yield nodes
 
 
+def control_nodes(paths):
+    """The engine's nodes for join --control files: each node signs through its control server."""
+    return [{"name": path, "control": path} for path in paths]
+
+
 def voters(entry):
-    """The managed nodes and other key rings a joined proposal votes with."""
-    return ", ".join(entry["nodes"] + entry.get("keyrings", []))
+    """The managed nodes, other key rings and control servers a joined proposal votes with."""
+    return ", ".join(entry["nodes"] + entry.get("keyrings", []) + entry.get("controls", []))
 
 
 def run_due_pass(store, engine, data, entry, *, log=True):
@@ -348,7 +358,7 @@ def run_due_pass(store, engine, data, entry, *, log=True):
         store.save(data)
 
     with external_key_rings(store, entry.get("keyrings", []), missing) as external:
-        net = {"endpoint": entry["endpoint"], "nodes": nodes + external}
+        net = {"endpoint": entry["endpoint"], "nodes": nodes + external + control_nodes(entry.get("controls", []))}
         if entry.get("config_version") is not None:
             net["known"] = known(entry)
         try:

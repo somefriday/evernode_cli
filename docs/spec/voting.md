@@ -165,9 +165,10 @@ keeps each one ([state.md](state.md#vote-store)). Cron is only a clock: every mi
 **Requires**
 
 - Root and the proposal's hash.
-- The keys that vote: `-n NAME`, `--all`, or `--keyring` for a node evernode does not manage. A
-  key ring may be a file on the host or `CONTAINER:/PATH` in a running container. It must not be
-  readable by other users.
+- The keys that vote: `-n NAME`, `--all`, or, for a node evernode does not manage, `--keyring` or
+  `--control`. A key ring may be a file on the host or `CONTAINER:/PATH` in a running container.
+  A `--control` file is the node's `console.json`: the node signs through its control server, and
+  its keys never leave it. Neither file may be readable by other users.
 - `evernode` on root's `PATH`: cron starts it.
 
 **Logic**
@@ -181,8 +182,9 @@ keeps each one ([state.md](state.md#vote-store)). Cron is only a clock: every mi
 4. Ask.
 5. Take the vote lock ([VOTE-3](properties.md#vote-3)).
 6. Install the cron file. A join that cannot schedule its passes records nothing.
-7. Add the proposal to the store as `open` and due now, with its nodes, key rings and endpoint.
-   A proposal joined before keeps its votes and gets the new nodes, key rings and endpoint.
+7. Add the proposal to the store as `open` and due now, with its nodes, key rings, control files
+   (by absolute path) and endpoint. A proposal joined before keeps its votes and gets the new
+   nodes, key rings, control files and endpoint.
 8. Run one pass at once.
 9. Remove the cron file if no proposal is open any more.
 
@@ -204,9 +206,10 @@ Code: `vote_schedule.tick`, `vote_schedule.run_due_pass`, `vote_schedule.run_pas
    1. Find every joined key ring again. A managed node's is read in place. One in a container is
       copied into a private temporary file in `voting/` for the pass. One that cannot be read is
       noted. If none can be read, the pass fails.
-   2. Write the description: the stored endpoint, the key rings, and what earlier passes read
-      about the proposal (`known`), which lets the engine recognise a stale endpoint and the
-      proposal's end.
+   2. Write the description: the stored endpoint, the key rings, the control files, and what
+      earlier passes read about the proposal (`known`), which lets the engine recognise a stale
+      endpoint and the proposal's end. The engine asks each control server for its keys; one it
+      cannot reach is named in the pass and asked again at the next.
    3. Run `evernode-vote follow`. Its progress and its result line go to `voting/cron.log`.
       evernode adds a line of its own only for a key ring it could not read and for each
       `--keyring` file that holds no key of the round (`keyless`), with the engine's stamp,

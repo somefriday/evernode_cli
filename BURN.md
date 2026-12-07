@@ -70,6 +70,16 @@ docker exec CONTAINER chmod 600 /PATH/TO/config.json
 evernode vote join --keyring CONTAINER:/PATH/TO/config.json --proposal 25276f466b97fe640e038b05aa3da9159a946ef7902fbecea11e8f93cf77a934
 ```
 
+### The node signs: keys stay on it
+
+With the `console.json` its console connects with; its control server must be
+reachable from this host.
+
+```bash
+chmod 600 /PATH/TO/console.json
+evernode vote join --control /PATH/TO/console.json --proposal 25276f466b97fe640e038b05aa3da9159a946ef7902fbecea11e8f93cf77a934
+```
+
 ## 3. Watch it
 
 ```bash
