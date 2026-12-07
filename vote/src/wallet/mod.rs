@@ -139,6 +139,16 @@ impl Wallet {
         &self.keys[0]
     }
 
+    /// Refuses a wallet whose keys cannot sign for `account`, its account as read now. An EverWallet's key was
+    /// checked against its address when the wallet was opened; a multisig needs one of these keys among its
+    /// custodians. A wallet with no account yet passes: the balance check says what it lacks.
+    pub fn can_sign(&self, cfg: &ConfigAccount, account: Option<&Cell>) -> Result<()> {
+        match (self.kind, account) {
+            (Kind::Multisig, Some(account)) => multisig::can_sign(self, cfg, account),
+            _ => Ok(()),
+        }
+    }
+
     /// Sends `value` with `payload` to `dest` (bounceable), as far as the keys here allow.
     pub fn transfer(&self, chain: &Graphql, cfg: &ConfigAccount, dest: &StdAddr, value: u128, payload: Cell) -> Result<Transfer> {
         match self.kind {

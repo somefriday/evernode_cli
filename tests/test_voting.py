@@ -1,5 +1,6 @@
 """evernode vote: what reaches evernode-vote, through which channel, and when."""
 
+import base64
 import contextlib
 import io
 import json
@@ -151,12 +152,12 @@ class VoteGroupTests(unittest.TestCase):
         self.assertEqual(self.calls(), [])
 
     def elector_compile(self, output=None):
-        """compilers.run as the elector's image runs compile.cjs: it writes the code into /work."""
+        """compilers.run as the elector's image runs compile.cjs: nothing mounted, the code printed after the JSON."""
 
-        def run(image, program, work, environment=None, timeout=300):
-            self.assertEqual((image, program), ("local/evernode-elector-tools:x", "node compile.cjs . /work/elector.boc"))
-            (Path(work) / "elector.boc").write_bytes(b"code")
-            stdout = json.dumps({"codeHash": "2d" * 32}) + "\n" if output is None else output
+        def run(image, program, work=None, environment=None, timeout=300):
+            self.assertEqual((image, program, work), ("local/evernode-elector-tools:x", voting.ELECTOR_COMPILE, None))
+            code = base64.b64encode(b"code").decode()
+            stdout = json.dumps({"codeHash": "2d" * 32}) + "\n" + code if output is None else output
             return subprocess.CompletedProcess([], 0, stdout, "")
         return run
 
@@ -195,13 +196,16 @@ class VoteGroupTests(unittest.TestCase):
         self.assertFalse(any(item.exists() or item.parent.exists() for item in files))
 
     def test_an_elector_that_does_not_compile_never_reaches_the_engine(self):
-        with patch("evernode.compilers.func.build_image", return_value=("local/evernode-elector-tools:x", False)), \
-                patch("evernode.compilers.run", side_effect=self.elector_compile(output="")):
-            code, err = self.vote("propose", "--endpoint", "http://gql/graphql", "--elector-code", "bundled",
-                                  "--force", "--dry-run")
-        self.assertEqual(code, 1)
-        self.assertIn("The bundled elector did not compile", err)
-        self.assertEqual(self.calls(), [])
+        # no output at all, and a code hash with no code after it
+        for output in ("", json.dumps({"codeHash": "2d" * 32}) + "\n"):
+            with self.subTest(output=output), \
+                    patch("evernode.compilers.func.build_image", return_value=("local/evernode-elector-tools:x", False)), \
+                    patch("evernode.compilers.run", side_effect=self.elector_compile(output=output)):
+                code, err = self.vote("propose", "--endpoint", "http://gql/graphql", "--elector-code", "bundled",
+                                      "--force", "--dry-run")
+            self.assertEqual(code, 1)
+            self.assertIn("The bundled elector did not compile", err)
+            self.assertEqual(self.calls(), [])
 
     def test_check_elector_compiles_the_bundled_elector_and_reads_through_the_endpoint(self):
         with patch("evernode.compilers.func.build_image", return_value=("local/evernode-elector-tools:x", True)) as build, \

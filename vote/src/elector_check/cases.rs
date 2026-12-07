@@ -7,7 +7,7 @@ use ever_block::{Cell, MsgAddressInt, UInt256};
 
 use super::messages::{self, Bid};
 use super::sandbox::{Arg, EVER, Input, Run, Sandbox, masterchain};
-use super::states::{self, Ctx, MAX_FACTOR, State, States, Validator, activate, complaint_against, complaint_price, storage};
+use super::states::{self, Ctx, MAX_FACTOR, State, States, Validator, activate, complaint_against, complaint_fine, complaint_price, storage, unreachable};
 
 /// What a test bid that must be refused carries: above 1/4096 of any total the suite builds, so it is refused
 /// for the reason it tests and not for its size.
@@ -170,39 +170,39 @@ pub fn cases() -> Vec<Case> {
         } },
         // register_complaint, against the suite's election while the genesis set is current
         Case { name: "complaint: from the basechain", state: SetInstalled, input: |ctx, sb| {
-            let Input::Message { value, body, .. } = complaint(ctx, sb, complaint_against(ctx, sb, 5, 101 * EVER)?)? else { unreachable!() };
+            let Input::Message { value, body, .. } = complaint(ctx, sb, complaint_against(ctx, sb, 5, complaint_fine(ctx, sb)?)?)? else { unreachable!() };
             Ok(message(&ctx.basechain, value, body))
         } },
         Case { name: "complaint: nested 128 cells deep", state: SetInstalled, input: |ctx, sb| {
             let election = storage(sb)?.election()?.id;
-            complaint(ctx, sb, messages::complaint(election, &ctx.validators[5].public, messages::description(0xA, 128)?, 101 * EVER)?)
+            complaint(ctx, sb, messages::complaint(election, &ctx.validators[5].public, messages::description(0xA, 128)?, complaint_fine(ctx, sb)?)?)
         } },
         Case { name: "complaint: the election not found", state: SetInstalled, input: |ctx, sb| {
             let election = storage(sb)?.election()?.id + 1;
-            complaint(ctx, sb, messages::complaint(election, &ctx.validators[5].public, messages::description(0xA, 1)?, 101 * EVER)?)
+            complaint(ctx, sb, messages::complaint(election, &ctx.validators[5].public, messages::description(0xA, 1)?, complaint_fine(ctx, sb)?)?)
         } },
         Case { name: "complaint: expired", state: SetInstalled, input: |ctx, sb| {
             sb.now = storage(sb)?.election()?.unfreeze_at;
-            complaint(ctx, sb, complaint_against(ctx, sb, 5, 101 * EVER)?)
+            complaint(ctx, sb, complaint_against(ctx, sb, 5, complaint_fine(ctx, sb)?)?)
         } },
-        Case { name: "complaint: at its price", state: SetInstalled, input: |ctx, sb| complaint(ctx, sb, complaint_against(ctx, sb, 5, 101 * EVER)?) },
+        Case { name: "complaint: at its price", state: SetInstalled, input: |ctx, sb| complaint(ctx, sb, complaint_against(ctx, sb, 5, complaint_fine(ctx, sb)?)?) },
         Case { name: "complaint: 1 nanotoken under its price", state: SetInstalled, input: |ctx, sb| {
-            let body = complaint_against(ctx, sb, 5, 101 * EVER)?;
+            let body = complaint_against(ctx, sb, 5, complaint_fine(ctx, sb)?)?;
             Ok(message(&ctx.stranger, complaint_price(sb, &body)? - 1, body))
         } },
         Case { name: "complaint: 1 token over its price", state: SetInstalled, input: |ctx, sb| {
-            let body = complaint_against(ctx, sb, 5, 101 * EVER)?;
+            let body = complaint_against(ctx, sb, 5, complaint_fine(ctx, sb)?)?;
             Ok(message(&ctx.stranger, complaint_price(sb, &body)? + EVER, body))
         } },
         Case { name: "complaint: no such validator", state: SetInstalled, input: |ctx, sb| {
             let election = storage(sb)?.election()?.id;
-            complaint(ctx, sb, messages::complaint(election, &UInt256::from([0xcd; 32]), messages::description(0xA, 1)?, 101 * EVER)?)
+            complaint(ctx, sb, messages::complaint(election, &UInt256::from([0xcd; 32]), messages::description(0xA, 1)?, complaint_fine(ctx, sb)?)?)
         } },
         Case { name: "complaint: the fine above the stake", state: SetInstalled, input: |ctx, sb| {
             complaint(ctx, sb, complaint_against(ctx, sb, 5, ctx.validators[5].stake + EVER)?)
         } },
         Case { name: "complaint: the fine not above the price", state: SetInstalled, input: |ctx, sb| complaint(ctx, sb, complaint_against(ctx, sb, 5, 1)?) },
-        Case { name: "complaint: already filed", state: ComplaintFiled, input: |ctx, sb| complaint(ctx, sb, complaint_against(ctx, sb, 5, 101 * EVER)?) },
+        Case { name: "complaint: already filed", state: ComplaintFiled, input: |ctx, sb| complaint(ctx, sb, complaint_against(ctx, sb, 5, complaint_fine(ctx, sb)?)?) },
         // the vote branch of recv_internal, register_vote, proceed_register_vote and punish; genesis validator
         // 0 holds 3/4 of the current set's weight, every other one 1/156
         Case { name: "vote: a wrong signed tag", state: ComplaintFiled, input: |ctx, sb| vote(ctx, sb, 1, messages::VOTE_TAG + 1, 1, false) },
@@ -310,18 +310,34 @@ pub struct Outcome {
     pub new: Run,
 }
 
+/// A case that did not run: the network's params rule out its state.
+pub struct NotRun {
+    pub name: &'static str,
+    pub reason: String,
+}
+
 /// Runs every case twice from its state: after an upgrade to the current code, and after one to the
-/// candidate. `upgrade` gives each run's upgrade message body and the code it installs.
-pub fn run(states: &mut States, current: (&Cell, &UInt256), candidate: (&Cell, &UInt256)) -> Result<Vec<Outcome>> {
-    let mut outcomes = Vec::new();
+/// candidate. `current` and `candidate` give each run's upgrade message body and the code it installs. A case
+/// whose state the network's params rule out does not run.
+pub fn run(states: &mut States, current: (&Cell, &UInt256), candidate: (&Cell, &UInt256)) -> Result<(Vec<Outcome>, Vec<NotRun>)> {
+    let (mut outcomes, mut not_run) = (Vec::new(), Vec::new());
     for case in cases() {
-        let mut sb = states.get(case.state)?;
+        let mut sb = match states.get(case.state) {
+            Ok(sb) => sb,
+            Err(e) => match unreachable(&e) {
+                Some(reason) => {
+                    not_run.push(NotRun { name: case.name, reason });
+                    continue;
+                }
+                None => return Err(e),
+            },
+        };
         let input = (case.input)(&states.ctx, &mut sb).with_context(|| format!("{}: its input cannot be made", case.name))?;
         let current = after_upgrade(sb.clone(), current, &input).with_context(|| format!("{}: on the current code", case.name))?;
         let new = after_upgrade(sb, candidate, &input).with_context(|| format!("{}: on the candidate", case.name))?;
         outcomes.push(Outcome { name: case.name, current, new });
     }
-    Ok(outcomes)
+    Ok((outcomes, not_run))
 }
 
 /// The upgrade message from param 0's address, as an accepted vote sends it, then the case's input.

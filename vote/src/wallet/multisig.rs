@@ -134,17 +134,29 @@ fn pending(cfg: &ConfigAccount, wallet: &StdAddr, account: &Cell) -> Result<Vec<
         .collect()
 }
 
+/// The wallet's keys that are custodians of its account: (custodian index, key).
+fn signers<'a>(wallet: &'a Wallet, custodians: &[Custodian]) -> Vec<(u8, &'a SigningKey)> {
+    wallet.keys.iter().filter_map(|k| custodians.iter().find(|c| c.pubkey == public(k)).map(|c| (c.index, k))).collect()
+}
+
+/// Refuses a wallet whose keys cannot sign for `account`: one that answers no multisig getter (an EverWallet
+/// of another key, for one) or none of whose keys is a custodian.
+pub(super) fn can_sign(wallet: &Wallet, cfg: &ConfigAccount, account: &Cell) -> Result<()> {
+    let addr = &wallet.address;
+    let custodians = custodians(cfg, addr, account).with_context(|| {
+        format!("{}: its account is neither the EverWallet of its key nor a multisig that names its custodians: is the seed phrase or key this wallet's?", wallet.name)
+    })?;
+    ensure!(!signers(wallet, &custodians).is_empty(), "{}: none of its keys is a custodian of {addr}", wallet.name);
+    Ok(())
+}
+
 pub(super) fn transfer(wallet: &Wallet, chain: &Graphql, cfg: &ConfigAccount, dest: &StdAddr, value: u128, payload: Cell) -> Result<Transfer> {
     let addr = &wallet.address;
     let mut account = chain.account(addr)?.with_context(|| format!("{}: no such account", wallet.name))?;
     // every step adds a confirmation, so this ends
     loop {
         let custodians = custodians(cfg, addr, &account)?;
-        let ours: Vec<(u8, &SigningKey)> = wallet
-            .keys
-            .iter()
-            .filter_map(|k| custodians.iter().find(|c| c.pubkey == public(k)).map(|c| (c.index, k)))
-            .collect();
+        let ours = signers(wallet, &custodians);
         ensure!(!ours.is_empty(), "{}: none of its keys is a custodian of {addr}", wallet.name);
         // what this message does, for the multi-step transfers of several custodians
         let (step, message) = if custodians.len() == 1 {
@@ -252,6 +264,27 @@ mod tests {
         assert!(r.success, "constructor: exit code {}", r.exit_code);
         later();
         (addr, account)
+    }
+
+    /// A wrong seed phrase or key file is refused before anything is paid: on an EverWallet of another key, and
+    /// on a multisig whose custodians do not include the key; a custodian's key passes.
+    #[test]
+    fn keys_that_cannot_sign_are_refused_before_paying() {
+        let cfg = config_account();
+        let other = SigningKey::from_bytes(&[0x77; 32]);
+        let wallet = |address: &StdAddr, keys: Vec<SigningKey>| Wallet { name: "payer".into(), kind: crate::wallet::Kind::Multisig, address: address.clone(), keys };
+        // the EverWallet of another key: the file is read as a multisig, and the account answers no getter
+        let mine = SigningKey::from_bytes(&[0x21; 32]);
+        let (addr, account) = super::super::ever_wallet::mint(&HashBytes(mine.verifying_key().to_bytes()), 100 * EVER).unwrap();
+        let e = wallet(&addr, vec![other.clone()]).can_sign(&cfg, Some(&account)).unwrap_err();
+        assert!(format!("{e:#}").contains("is the seed phrase or key this wallet's?"), "{e:#}");
+        let custodians = keys(2);
+        let (addr, account) = deploy(&cfg, &custodians, 1);
+        let e = wallet(&addr, vec![other.clone()]).can_sign(&cfg, Some(&account)).unwrap_err();
+        assert!(format!("{e:#}").contains("none of its keys is a custodian"), "{e:#}");
+        wallet(&addr, vec![custodians[1].clone()]).can_sign(&cfg, Some(&account)).unwrap();
+        // no account yet: the balance check says what it lacks
+        wallet(&addr, vec![other]).can_sign(&cfg, None).unwrap();
     }
 
     /// Replay protection wants every message newer than the last one accepted, to the millisecond, getter

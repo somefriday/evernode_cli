@@ -243,11 +243,14 @@ fn pass(net: &Net, target: &Target, opts: &Options, relay: Option<&Wallet>, st: 
         if st.unexecuted >= PAYMENT_TRIES {
             return Ok(Step::Fail(anyhow::anyhow!("the payer's message expired without executing {} times; nothing was paid", st.unexecuted)));
         }
-        // a payer that cannot pay will not pay later either
+        // a payer that cannot pay will not pay later either, nor keys that cannot sign for its account
         let payer = match payer(net, opts.payer.as_deref()) {
             Ok(payer) => payer,
             Err(e) => return Ok(Step::Fail(e)),
         };
+        if let Err(e) = payer.can_sign(&cfg, chain.account(&payer.address)?.as_ref()) {
+            return Ok(Step::Fail(e));
+        }
         let r = Registration::new(&cfg, plan, opts.ttl)?;
         match propose(chain, &cfg, plan, &r, &payer, opts, &mut st.confirmed) {
             Ok(Transfer::Sent(message)) => st.paid = Some(Payment { message, price: r.price, value: r.value }),

@@ -52,8 +52,10 @@ Code: `voting.handle_vote`, `voting.run_engine`.
 9. Replace an `--elector-code` folder with its code (`voting.compiled_elector_code`): `bundled` is
    `evernode/vendor/elector`, and a directory is a FunC folder of the same layout. Build its tools
    image (`compilers.func.build_image`) and compile it there with `compile.cjs`. No code hash is
-   pinned: a validator may replace the source. The engine gets the code as `@FILE`, in a temporary
-   directory that is removed when the engine ends.
+   pinned: a validator may replace the source. The compile mounts nothing: it prints the code after
+   its JSON line (`voting.ELECTOR_COMPILE`), so it also works with a Docker daemon that does not share
+   evernode's filesystem. The engine gets the code as `@FILE`, in a temporary directory that is
+   removed when the engine ends.
 10. Start the engine with `--net /dev/fd/N` and write the description into that pipe
     ([SEC-4](properties.md#sec-4)).
 11. The engine prints to the operator's terminal. Its exit code is evernode's.

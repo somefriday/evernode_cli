@@ -26,6 +26,23 @@ pub const BLOCK: u32 = 60;
 /// its passes a complaint on any code, since the reference never saves a vote (see `complaint_filed`).
 const GENESIS_WEIGHT: u64 = 1_000_000;
 
+/// A state the network's params rule out, with the reason: its cases do not run.
+#[derive(Debug)]
+pub struct Unreachable(pub String);
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreachable {}
+
+/// The reason, when `error` says a state is ruled out by the network's params.
+pub fn unreachable(error: &anyhow::Error) -> Option<String> {
+    error.downcast_ref::<Unreachable>().map(|u| u.0.clone())
+}
+
 pub fn seed(label: &str) -> [u8; 32] {
     Sha256::digest(format!("evernode elector check: {label}")).into()
 }
@@ -325,11 +342,11 @@ impl States {
                 sb.run(&answer, false)?;
                 sb
             }
-            // A complaint against validator 5 at its price, while the elected set is published but the genesis
+            // A complaint against validator 5 at its price (`complaint_fine`), while the elected set is published but the genesis
             // set still current: votes then count the genesis set's weights.
             ComplaintFiled => {
                 let mut sb = self.get(SetInstalled)?;
-                let body = complaint_against(&self.ctx, &sb, 5, 101 * EVER)?;
+                let body = complaint_against(&self.ctx, &sb, 5, complaint_fine(&self.ctx, &sb)?)?;
                 let value = complaint_price(&sb, &body)?;
                 let run = sb.run(&Input::Message { src: Box::new(self.ctx.stranger.clone()), value, body, bounced: false }, false)?;
                 ensure!(run.answer() == Some(0xf2676350), "the elector refused the complaint");
@@ -346,7 +363,10 @@ impl States {
                 let mut p16 = SliceData::load_cell(sb.param(16)?.context("no config param 16")?)?;
                 p16.move_by(32)?;
                 let min = p16.get_next_u16()? as usize;
-                ensure!((2..=VALIDATORS).contains(&min), "param 16 asks for {min} validators: the suite has {VALIDATORS}");
+                if min < 2 {
+                    return Err(Unreachable(format!("param 16's minimum number of validators is {min}")).into());
+                }
+                ensure!(min <= VALIDATORS, "param 16 asks for {min} validators: the suite has {VALIDATORS}");
                 let mut sb = self.bids(min - 1)?;
                 sb.now = storage(&sb)?.elect()?.elect_close;
                 sb
@@ -425,6 +445,12 @@ pub fn complaint_against(ctx: &Ctx, sb: &Sandbox, target: usize, fine: u128) -> 
     messages::complaint(election, &ctx.validators[target].public, messages::description(0xA, 1)?, fine)
 }
 
+/// The fine every complaint of the suite asks for: twice what the same complaint costs, so above its price on
+/// any network (p13 sets the deposit), and far below any test validator's stake.
+pub fn complaint_fine(ctx: &Ctx, sb: &Sandbox) -> Result<u128> {
+    Ok(2 * complaint_price(sb, &complaint_against(ctx, sb, 5, 0)?)?)
+}
+
 /// What the elector's own `complaint_storage_price` asks for `body`, kept until the election unfreezes.
 pub fn complaint_price(sb: &Sandbox, body: &Cell) -> Result<u128> {
     use super::sandbox::Arg;
@@ -435,4 +461,19 @@ pub fn complaint_price(sb: &Sandbox, body: &Cell) -> Result<u128> {
     let run = sb.run(&Input::Get { method: "complaint_storage_price", args: vec![Arg::Int(bits as i64), Arg::Int(refs as i64), Arg::Int(expire_in)] }, false)?;
     let price = run.values.filter(|_| run.success).context("complaint_storage_price fails")?;
     price.parse().with_context(|| format!("complaint_storage_price returns {price}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The suite skips a ruled-out state's cases even when the state is made from it through other states.
+    #[test]
+    fn a_ruled_out_state_is_known_through_the_states_made_from_it() {
+        let error = anyhow::Error::new(Unreachable("param 16's minimum number of validators is 1".into()))
+            .context("the state FewBidsClosed cannot be made")
+            .context("the state ElectionsFailed cannot be made");
+        assert_eq!(unreachable(&error).as_deref(), Some("param 16's minimum number of validators is 1"));
+        assert_eq!(unreachable(&anyhow::anyhow!("the elector announced no election")), None);
+    }
 }

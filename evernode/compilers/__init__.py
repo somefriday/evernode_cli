@@ -24,13 +24,19 @@ from .. import process
 CONTRACT_HOME = "/opt/nominator"
 
 
-def run(image, program, work, environment=None, timeout=300):
-    """Run a shell program in a contract image, with WORK mounted at /work and no network.
+def run(image, program, work=None, environment=None, timeout=300):
+    """Run a shell program in a contract image, with no network and, when WORK is given, WORK
+    mounted at /work.
 
     Nothing else from the host is mounted, so the program sees no key, and with no
-    network it cannot reach a chain: signing and broadcasting stay outside.
+    network it cannot reach a chain: signing and broadcasting stay outside. A program
+    run without WORK mounts nothing, so it works with a Docker daemon that does not
+    share this filesystem, such as one reached through its socket from a container.
     """
-    command = ["docker", "run", "--rm", "--network", "none", "-v", f"{work}:/work", "-w", CONTRACT_HOME]
+    command = ["docker", "run", "--rm", "--network", "none"]
+    if work is not None:
+        command += ["-v", f"{work}:/work"]
+    command += ["-w", CONTRACT_HOME]
     for name, value in (environment or {}).items():
         command += ["-e", f"{name}={value}"]
     return process.execute_command([*command, image, program], timeout=timeout)

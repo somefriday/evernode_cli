@@ -78,7 +78,7 @@ The wording rules of [docs/rules.md](../docs/rules.md) apply: plain words, prese
   | `SetRetired`                  | `SetActive`, 60 s later param 34 a set the elector did not elect, then the block that records it |
   | `UnfreezeDue`                 | `SetRetired`, at the election's `unfreeze_at`                                     |
   | `StakesCredited`              | `ElectionsFinished`, then the config's "rejected": every stake credited back      |
-  | `ComplaintFiled`              | `SetInstalled`, then a complaint against validator 5 at its price, fine 101 tokens, from `-1:cdcd…cd`, while the genesis set is current |
+  | `ComplaintFiled`              | `SetInstalled`, then a complaint against validator 5 at its price, from `-1:cdcd…cd`, while the genesis set is current |
   | `EmptyClosed`                 | `ElectionOpen`, at `elect_close`, no bids                                         |
   | `FewBidsClosed`               | `ElectionOpen`, then bids of one validator fewer than param 16's minimum, at `elect_close` |
   | `ElectionsFailed`             | `FewBidsClosed`, then the block whose tick fails the elections                    |
@@ -110,6 +110,8 @@ The wording rules of [docs/rules.md](../docs/rules.md) apply: plain words, prese
 
 - **A complaint's price** is the reference's own `complaint_storage_price` for the complaint's bits and cells and
   the seconds until its election unfreezes.
+- **A complaint's fine** is twice the price of the same complaint without one: above its price on any network
+  (param 13 sets the deposit), below any test validator's stake.
 - **The sender** is a validator's wallet unless the variant is about the sender: param 0's address for
   `upgrade_code` and the config's answers, `-1:000…0` for fees, `-1:cdcd…cd` for anyone, a `0:` address for "from
   the basechain".
@@ -142,6 +144,8 @@ Each run gives four observations. Three decide whether the case changed:
   information without colour.
 - **The tests' line** is `SAME` when no case changed and `CHANGED` when some did. It is `FAIL` when the suite cannot
   run.
+- **A case whose state the network's params rule out** does not run. The tests' line counts such cases with the
+  reason, and a `NOT RUN` block lists them by name. A state that fails for any other reason fails the suite.
 - **The instructions' line** counts the instruction sites of the candidate the cases ran and their kinds, and names
   the kinds today's elector does not run. An instruction ever-vm does not know stops its case with exit code 6 and
   fails the line, which names the site and the case.
@@ -205,7 +209,9 @@ complaint not found`; `registered`; `accepted, the target fined`.
     only with its whole election;
   - `unfreeze: a banned stake kept back`: no code sets `banned`;
   - `install: the election not among the past ones`: the elections write both together.
-- **The network makes them unreachable:** `hold: no set reaches the minimum total`, while param 16's minimum
+- **The network makes them unreachable:** `tick: hold: fewer bids than the minimum number of validators` and
+  `tick: hold: failed earlier, no new stakes` while param 16's minimum is below 2 (they then do not run);
+  `hold: no set reaches the minimum total`, while param 16's minimum
   number of validators times param 17's minimum stake is at least its minimum total stake (mainnet: 13 × 10,000
   ≥ 100,000 tokens); `upgrade_code` and `conduct_elections` without config param 0, and `announce_new_elections`
   when the elector is not at the address param 1 names.

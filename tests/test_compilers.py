@@ -150,6 +150,13 @@ class ImageTests(unittest.TestCase):
         ])
         self.assertEqual(execute.call_args.kwargs, {"timeout": 7})
 
+    def test_a_program_without_a_work_directory_mounts_nothing(self):
+        with patch("evernode.process.execute_command") as execute:
+            compilers.run("local/x:1", "true")
+        self.assertEqual(execute.call_args.args[0], [
+            "docker", "run", "--rm", "--network", "none", "-w", compilers.CONTRACT_HOME, "local/x:1", "true",
+        ])
+
     def test_tolk_and_solidity_are_not_implemented(self):
         for language in (tolk, solidity):
             with self.subTest(language=language.__name__):

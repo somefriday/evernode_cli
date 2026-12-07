@@ -26,6 +26,7 @@ the current elector (from a managed node's own state through its console with
 -n, else through the endpoint), and runs the elector test suite on both.
 """
 
+import base64
 import contextlib
 import getpass
 import json
@@ -42,7 +43,7 @@ from .compilers import func
 
 ENGINE = "evernode-vote"
 # The engine release this module speaks to; vote/Cargo.toml has the same version.
-ENGINE_VERSION = "0.2.9"
+ENGINE_VERSION = "0.2.10"
 # host setup builds it from the vote/ sources this package carries.
 INSTALL = "sudo evernode host setup"
 # Commands that read neither the chain nor a key, and those that sign votes.
@@ -167,6 +168,14 @@ def elector_folder(rest):
     return None
 
 
+# Compiles the elector in its image and prints the code after compile.cjs's JSON line, in base64: the
+# program mounts nothing, so it also works with a Docker daemon that does not share this filesystem.
+ELECTOR_COMPILE = (
+    "node compile.cjs . /tmp/elector.boc && "
+    "node -e \"process.stdout.write(require('fs').readFileSync('/tmp/elector.boc').toString('base64'))\""
+)
+
+
 def compiled_elector_code(rest, cleanup):
     """REST with an --elector-code folder replaced by @FILE, the code compiled now, and what it is.
 
@@ -181,13 +190,16 @@ def compiled_elector_code(rest, cleanup):
     folder, name = found
     directory = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="evernode-elector-")))
     tag, _ = func.build_image("elector", folder)
-    result = compilers.run(tag, "node compile.cjs . /work/elector.boc", directory)
+    result = compilers.run(tag, ELECTOR_COMPILE)
+    lines = result.stdout.strip().splitlines()
     try:
-        code_hash = json.loads(result.stdout.strip().splitlines()[-1])["codeHash"]
+        code_hash = json.loads(lines[-2])["codeHash"]
+        boc = base64.b64decode(lines[-1], validate=True)
     except (ValueError, IndexError, KeyError, TypeError):
-        code_hash = None
-    if not code_hash or not (directory / "elector.boc").is_file():
+        code_hash = boc = None
+    if not code_hash or not boc:
         raise process.OperationError(f"The {name} did not compile: {result.stdout.strip()[-200:] or 'no output'}")
+    (directory / "elector.boc").write_bytes(boc)
     code = f"@{directory / 'elector.boc'}"
     rest = [
         f"--elector-code={code}" if item.startswith("--elector-code=")
