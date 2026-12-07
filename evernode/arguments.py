@@ -112,6 +112,13 @@ def add_denominator_commands(groups):
     q = pools.add_parser("retire", help="Remove the pools' cycle once no stake is out")
     q.add_argument("-n", "--name", required=True)
     q.add_argument("--yes", action="store_true")
+    q = pools.add_parser(
+        "drop",
+        help="Forget this node's pools, so that denominator prepare can prepare them again; "
+        "what the pools hold stays in them",
+    )
+    q.add_argument("-n", "--name", required=True)
+    q.add_argument("--yes", action="store_true", help="Drop without the question; the warning still shows")
 
 
 def build_argument_parser():

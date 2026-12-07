@@ -260,6 +260,7 @@ A pool's stake has to be large enough to be elected, as a solo stake does; one t
 | [`denominator stakers`](denominator/stakers.md)   | List each pool's stakers and what they hold.               |
 | [`denominator link`](denominator/link.md)         | Make the Oberton links stakers use, rescue links included. |
 | [`denominator retire`](denominator/retire.md)     | Remove the pools' cycle once no stake is out.              |
+| [`denominator drop`](denominator/drop.md)         | Forget the pools, so that they can be prepared again.      |
 
 ## Elections
 

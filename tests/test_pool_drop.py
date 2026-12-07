@@ -268,3 +268,99 @@ class NominatorDropTests(unittest.TestCase):
                 self.assertIn(refused, out)
                 self.assertIsNone(saved)
                 schedule.assert_not_called()
+
+
+POOL_A, POOL_B = "-1:" + "1" * 64, "-1:" + "2" * 64
+
+
+def denominator_node(stage="ready-for-elections", mode="new"):
+    config = depool_node(stage=stage, mode=mode, validator_type="denominator", depool=None)
+    config["wallet"]["wallet_address"] = "-1:" + "a" * 64
+    config["settings"] = {"DENOMINATOR_ADDRS": f"{POOL_A} {POOL_B}", "DENOMINATOR_TOOLS_IMAGE": "local/evernode-pool-tools:x",
+                          "DENOMINATOR_REWARD_SHARE": 40}
+    config["denominator"] = {"pools": [{"label": "A", "address": POOL_A, "factory": "f", "salt": 0},
+                                       {"label": "B", "address": POOL_B, "factory": "f", "salt": 1}],
+                             "code_hash": "9a3ec14b", "bidding": True}
+    return config
+
+
+class DenominatorDropTests(unittest.TestCase):
+    def setUp(self):
+        from evernode import denominator
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.node = self.tmp / "nodes" / "validator01"
+        self.work = self.node / denominator.WORK_SUBDIRECTORY
+        self.work.mkdir(parents=True, mode=0o700)
+        (self.node / "scripts").mkdir()
+        self.node.chmod(0o700)
+        (self.work / "manifest.json").write_text("{}")
+        (self.node / "scripts" / "env.sh").write_text(
+            f"export DENOMINATOR_ADDRS='{POOL_A} {POOL_B}'\nexport DENOMINATOR_TOOLS_IMAGE=local/evernode-pool-tools:x\n")
+
+    def drop(self, *flags, config=None, found=None):
+        store = MagicMock()
+        store.node_directory.side_effect = lambda name: self.tmp / "nodes" / name
+        store.load_node_config.return_value = config or denominator_node()
+        reading = found if found is not None else {"pools": [
+            {"pool": "A", "address": POOL_A, "phase": "staked", "balance_nanotokens": "14723659235", "stakers": 3,
+             "stakers_funds_nanotokens": "3000000000000", "validator_funds_nanotokens": "50251508136594",
+             "stake_sent_nanotokens": "50634000000000", "recoverable_nanotokens": "0"},
+            {"pool": "B", "address": POOL_B, "state": "Uninit", "error": "not the pinned pool contract, or not deployed"}]}
+        with (
+            patch("evernode.cli.require_root_privileges"),
+            patch("evernode.cli.storage.NodeStateStore", return_value=store),
+            patch("evernode.denominator.elections.hold_election_lock"),
+            patch("evernode.pool_drop.elections.disable_node_election_schedule") as schedule,
+            patch("evernode.denominator.info",
+                  side_effect=reading if isinstance(reading, Exception) else None,
+                  return_value=None if isinstance(reading, Exception) else reading),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            code = cli.main(["denominator", "drop", "-n", "validator01", *flags])
+        saved = store.save_node_config.call_args.args[0] if store.save_node_config.called else None
+        return code, output.getvalue() + errors.getvalue(), saved, schedule
+
+    def test_yes_drops_the_pools_keeps_their_files_and_clears_the_node(self):
+        code, out, saved, schedule = self.drop("--yes")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"validator01's denominator pools: A {POOL_A}, B {POOL_B}", out)
+        self.assertIn("Pool A: staked; balance 14.723659235 tokens; 3 staker(s) with 3,000 tokens; "
+                      "validator funds 50,251.508136594; stake sent 50,634; the elector owes 0 tokens.", out)
+        self.assertIn("Pool B: not the pinned pool contract, or not deployed (account Uninit).", out)
+        self.assertIn("Dropping the denominator pools makes evernode forget them. Everything they hold stays there", unframed(out))
+        schedule.assert_called_once_with("validator01")
+        [folder] = sorted((self.node / "dropped").iterdir())
+        self.assertTrue(folder.name.endswith("-denominator"))
+        self.assertTrue((folder / self.work.name / "manifest.json").exists())
+        self.assertFalse(self.work.exists())
+        record = json.loads((folder / "record.json").read_text())
+        self.assertEqual([item["address"] for item in record["pools"]], [POOL_A, POOL_B])
+        self.assertEqual(record["settings"]["DENOMINATOR_REWARD_SHARE"], 40)
+        self.assertEqual(saved["setup_stage"], "wallet-deployed")
+        self.assertNotIn("denominator", saved)
+        self.assertEqual((saved["settings"]["DENOMINATOR_ADDRS"], saved["settings"]["DENOMINATOR_TOOLS_IMAGE"]), ("", ""))
+        self.assertEqual(saved["settings"]["DENOMINATOR_REWARD_SHARE"], 40, "the pools' terms stay")
+        self.assertIn("export DENOMINATOR_ADDRS=''", (self.node / "scripts" / "env.sh").read_text())
+        self.assertIn("the same pool addresses again", out)
+
+    def test_without_yes_or_a_terminal_nothing_changes(self):
+        code, out, saved, schedule = self.drop()
+        self.assertEqual(code, 1)
+        self.assertIn("Cancelled; no action taken", out)
+        self.assertIsNone(saved)
+        schedule.assert_not_called()
+        self.assertTrue(self.work.exists())
+
+    def test_pools_that_cannot_be_read_are_dropped_after_saying_so(self):
+        code, out, saved, _ = self.drop("--yes", found=process.OperationError("no answer"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("They could not be read (no answer).", out)
+
+    def test_nothing_to_drop_is_refused(self):
+        code, out, saved, schedule = self.drop("--yes", config=denominator_node(stage="wallet-deployed"))
+        self.assertEqual(code, 1)
+        self.assertIn("has no denominator pools to drop: it is at stage wallet-deployed", out)
+        self.assertIsNone(saved)
+        schedule.assert_not_called()

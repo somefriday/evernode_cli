@@ -17,15 +17,16 @@ import textwrap
 from . import configuration, elections, nominator, process, scripts, storage, ui, wallets
 
 # The setup actions this module answers.
+# The setup actions this module answers; denominator.handle_action answers denominator drop itself.
 ACTIONS = (("depool", "drop"), ("nominator", "drop"))
 
 # What the warning calls each type's pool.
-POOL_NAMES = {"depool": "DePool", "nominator": "nominator contract"}
+POOL_NAMES = {"depool": "DePool", "nominator": "nominator contract", "denominator": "denominator pools"}
 
 WARNING = (
-    "Dropping the {pool} makes evernode forget it. Everything it holds stays in it: your stake, "
+    "Dropping the {pool} makes evernode forget {it}. Everything {it} {holds} stays there: your stake, "
     "your stakers' stakes and anything at the elector. This node will no longer manage, withdraw "
-    "or recover it, and you can lose all of these assets. If you want to do this, first withdraw "
+    "or recover {it}, and you can lose all of these assets. If you want to do this, first withdraw "
     "the assets and inform your stakers."
 )
 
@@ -43,10 +44,12 @@ def question(kind):
 def warn(store, config, kind):
     """Refuse a node that has no KIND pool to drop; else print what its pool is and holds, then the red
     warning. KIND is the command's group, which the node's validator type must match."""
-    facts = {"depool": _depool_facts, "nominator": _nominator_facts}[kind](store, config)
+    facts = {"depool": _depool_facts, "nominator": _nominator_facts, "denominator": _denominator_facts}[kind](store, config)
     for line in facts:
         print(line)
-    ui.alarm(textwrap.wrap(WARNING.format(pool=POOL_NAMES[kind]), 76))
+    plural = kind == "denominator"
+    text = WARNING.format(pool=POOL_NAMES[kind], it="them" if plural else "it", holds="hold" if plural else "holds")
+    ui.alarm(textwrap.wrap(text.replace("Everything them hold", "Everything they hold"), 76))
 
 
 def _number(value):
@@ -248,4 +251,78 @@ def drop_nominator(store, config):
         "stage": config["setup_stage"],
         "next": f"evernode nominator prepare -n {name}",
         "note": "With the same owner and Safe, nominator prepare derives the same contract address again",
+    }
+
+
+def _require_denominator(config):
+    """The node's recorded pools, if it has any; else refused."""
+    from . import denominator  # imports this module for its handler
+
+    _require_type(config, "denominator")
+    recorded = denominator.pools(config)
+    if config.get("setup_stage") not in (*denominator.STAGES, "ready-for-elections") or not recorded:
+        raise process.OperationError(
+            f"{config['name']} has no denominator pools to drop: it is at stage {config.get('setup_stage')}"
+        )
+    return recorded
+
+
+def _denominator_facts(store, config):
+    """What the operator reads before the question: each pool, and what it holds as read now."""
+    from . import denominator
+
+    recorded = _require_denominator(config)
+    lines = [f"{config['name']}'s denominator pools: " + ", ".join(f"{item['label']} {item['address']}" for item in recorded)]
+    try:
+        found = denominator.info(store, config)
+    except process.OperationError as exc:
+        return [*lines, f"  They could not be read ({exc})."]
+    for pool in found.get("pools") or []:
+        if pool.get("error"):
+            lines.append(f"  Pool {pool['pool']}: {pool['error']} (account {pool.get('state')}).")
+            continue
+        lines.append(
+            f"  Pool {pool['pool']}: {pool.get('phase')}; balance {_tokens(_number(pool.get('balance_nanotokens')))} tokens; "
+            f"{_number(pool.get('stakers'))} staker(s) with {_tokens(_number(pool.get('stakers_funds_nanotokens')))} tokens; "
+            f"validator funds {_tokens(_number(pool.get('validator_funds_nanotokens')))}; "
+            f"stake sent {_tokens(_number(pool.get('stake_sent_nanotokens')))}; "
+            f"the elector owes {_tokens(_number(pool.get('recoverable_nanotokens')))} tokens."
+        )
+    return lines
+
+
+def drop_denominator(store, config):
+    """Forget the node's denominator pools. Their prepared files and a record of them move into the archive,
+    the pools are cleared from the node's settings and its env.sh, and the stage goes back to where
+    denominator prepare runs. The same terms and Safe give the same pool addresses again."""
+    from . import denominator
+
+    recorded = _require_denominator(config)
+    name = config["name"]
+    elections.disable_node_election_schedule(name)
+    folder = _archive(store, config, "denominator")
+    moved = _keep(folder, [denominator.work_directory(store, config)])
+    settings = dict(config.get("settings") or {})
+    _record(folder, {
+        "dropped_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+        "validator_type": "denominator",
+        "pools": recorded,
+        "denominator": config.get("denominator"),
+        "settings": {key: settings.get(key) for key in configuration.DENOMINATOR_SETTINGS if key in settings},
+        "setup_stage": config.get("setup_stage"),
+        "files": moved,
+    })
+    cleared = {key: configuration.DENOMINATOR_SETTINGS[key] for key in ("DENOMINATOR_ADDRS", "DENOMINATOR_TOOLS_IMAGE")}
+    config["settings"] = dict(settings, **cleared)
+    config.pop("denominator", None)
+    configuration.write_node_environment(store.node_directory(name) / "scripts" / "env.sh", cleared)
+    mode = wallets.node_wallet_profile(config)["mode"]
+    config["setup_stage"] = "wallet-deployed" if mode == "new" else "imported"
+    return config, {
+        "dropped": "denominator",
+        "pools": [{"label": item["label"], "address": item["address"]} for item in recorded],
+        "kept_in": str(folder),
+        "stage": config["setup_stage"],
+        "next": f"evernode denominator prepare -n {name}",
+        "note": "With the same terms and Safe, denominator prepare derives the same pool addresses again",
     }

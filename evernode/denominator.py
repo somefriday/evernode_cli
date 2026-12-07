@@ -28,7 +28,7 @@ import sys
 import time
 import urllib.parse
 
-from . import compilers, configuration, docker, elections, nodes, process, scripts, storage, ui, wallets
+from . import compilers, configuration, docker, elections, nodes, pool_drop, process, scripts, storage, ui, wallets
 from .compilers import func
 
 NANO = 10**9
@@ -1088,10 +1088,11 @@ def retire(store, config):
 
 # ---- command line ---------------------------------------------------------------------------
 
-OFFLINE = ("prepare", "link")
+# drop reads the pools if it can and goes on if it cannot: it needs no console.
+OFFLINE = ("prepare", "link", "drop")
 READ_ONLY = ("info", "stakers", "link", "verify")
 # prepare takes the election lock itself, after any question it asks.
-ELECTION_LOCKED = ("deploy", "deposit", "withdraw", "retire")
+ELECTION_LOCKED = ("deploy", "deposit", "withdraw", "retire", "drop")
 
 
 def _question(args, config):
@@ -1120,7 +1121,10 @@ def handle_action(store, args):
         require(config)
         if action not in OFFLINE:
             scripts.require_node_console(config)
-        if action not in READ_ONLY:
+        if action == "drop":
+            pool_drop.warn(store, config, "denominator")
+            ui.confirm_operation(args.yes, pool_drop.question("denominator"))
+        elif action not in READ_ONLY:
             ui.confirm_operation(args.yes, _question(args, config))
         if action in ELECTION_LOCKED:
             stack.enter_context(elections.hold_election_lock(store, name))
@@ -1143,6 +1147,8 @@ def handle_action(store, args):
             result = links(config, label=args.pool, staker=args.staker)
         elif action == "retire":
             config, result = retire(store, config)
+        elif action == "drop":
+            config, result = pool_drop.drop_denominator(store, config)
         else:
             raise process.OperationError(f"Unsupported denominator action {action}")
         store.save_node_config(config)
