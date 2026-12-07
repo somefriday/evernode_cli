@@ -36,6 +36,7 @@ comments, tests and bug reports refer to it by that id. The format is in [rules.
 | [SETUP-6](#setup-6)   | A schedule is installed only for a finished setup.                    |
 | [SETUP-7](#setup-7)   | Withdrawn: a dropped pool's files are kept.                            |
 | [SETUP-8](#setup-8)   | A drop needs a node with no validator duty, and keeps every key.       |
+| [SETUP-9](#setup-9)   | A DePool is closed only by its own key, with its elections off.        |
 | [OP-1](#op-1)         | Every message lives 60 s.                                             |
 | [OP-2](#op-2)         | Success is the operation's effect on chain.                           |
 | [OP-3](#op-3)         | A reported failure is final.                                          |
@@ -505,6 +506,21 @@ them in 0.6.31 ([SETUP-8](#setup-8)). The rule is kept below as it stood.
 - **Enforced by.** `wallet_drop.refuse`, `wallet_drop.drop`, `wallet_drop._keep`,
   `setup_actions.ELECTION_LOCKED_ACTIONS`.
 - **Checked by.** `tests/test_wallet_drop.py`.
+
+### SETUP-9
+
+**A DePool is closed only by its own key, with its elections off.**
+
+- **Rule.** `depool terminate` sends `terminator()` only for a DePool that reads open, signed with
+  the DePool's key from `keys/`, and only while the node has no election schedule that can bid.
+  Every tick it sends goes from the Safe after the proxies are topped up, under the node's operation
+  and election locks.
+- **Why.** Closing cannot be undone, and a closed DePool refuses every bid, so a schedule left
+  running would only fail. A stake on its way back from the elector passes through a proxy, and a
+  frozen proxy keeps it.
+- **Enforced by.** `wallets._terminate_profile`, `wallets._require_depool_key`,
+  `wallets.depool_terminate`, `setup_actions.ELECTION_LOCKED_ACTIONS`.
+- **Checked by.** `tests/test_depool_terminate.py`.
 
 ## Operations from the Safe
 

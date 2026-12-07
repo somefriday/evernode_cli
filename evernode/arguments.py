@@ -381,6 +381,11 @@ def build_argument_parser():
     q = depool.add_parser("verify")
     q.add_argument("-n", "--name", required=True)
     q = depool.add_parser(
+        "terminate", help="Close the DePool for good and move it along until it is gone"
+    )
+    q.add_argument("-n", "--name", required=True)
+    q.add_argument("--yes", action="store_true")
+    q = depool.add_parser(
         "info", help="Read this node's DePool, rounds and own participant stake"
     )
     q.add_argument("-n", "--name", required=True)

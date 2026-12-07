@@ -1066,6 +1066,104 @@ jq -cn --argjson i "$info" --argjson r "$rounds" --argjson p "$pending" \
     }
 
 
+# depool terminate: the DePool's own terminator(), which only its deployment key may call. The
+# node sends the external message; whether the DePool closed is read back afterwards.
+DEPOOL_TERMINATOR = KIT_PRELUDE + r"""
+if ! $CALL_CLI message --raw --output "${INPL_ELECTIONS_WORK_DIR}/terminator-msg.boc" \
+        --lifetime "$MSG_LIFETIME" --sign "${INPL_KEYS_DIR}/depool.keys.json" ${SIG_ID_OPTION} \
+        --abi "$INPL_DePool_ABI" "$EVERNODE_DEPOOL" terminator '{}' >/dev/null;then
+    echoerr "###-ERROR: could not build the DePool's terminator call."
+    exit 1
+fi
+result="$(Send_File_To_BC "${INPL_ELECTIONS_WORK_DIR}/terminator-msg.boc")" || exit 1
+if [[ $result != success ]];then
+    echoerr "###-ERROR: the node did not take the terminator call."
+    exit 1
+fi
+"""
+
+# depool terminate: one ticktock() from the Safe, as each election run's preparation sends it,
+# signed through and waited for until the DePool has run it: its account's last storage payment
+# is later than before, or the account is gone because the tick let it self-destruct.
+DEPOOL_TICK = KIT_PRELUDE + READ_SIGNATURE_THRESHOLD + r"""
+value=1000000000
+payload="te6ccgEBAQEABgAACCiAmCM="
+function Effect_DePool_Ticked() {
+    local info status paid
+    info=$(Get_Account_Info "$1") || return 2
+    read -r status _ paid <<< "$info"
+    [[ $status == None ]] && return 0
+    [[ $paid =~ ^[0-9]+$ ]] || return 2
+    [[ $paid -gt $2 ]]
+}
+read -r _ _ before <<< "$(Get_Account_Info "$EVERNODE_DEPOOL")"
+[[ $before =~ ^[0-9]+$ ]] || before=0
+request=$(jq -cn --arg dest "$EVERNODE_DEPOOL" --argjson value "$value" --arg payload "$payload" \
+    '{dest: $dest, value: $value, bounce: true, allBalance: false, payload: $payload}')
+if ! $CALL_CLI message --raw --output "${INPL_ELECTIONS_WORK_DIR}/tik-msg.boc" \
+        --lifetime "$MSG_LIFETIME" \
+        --sign "${INPL_KEYS_DIR}/${VALIDATOR_NAME}_1.keys.json" ${SIG_ID_OPTION} \
+        --abi "$INPL_SafeC_Wallet_ABI" "$EVERNODE_WALLET" submitTransaction \
+        "$request" >/dev/null;then
+    echoerr "###-ERROR: could not build the wallet transaction for the DePool's tick."
+    exit 1
+fi
+if ! trans_id=$(Submit_And_Identify "$EVERNODE_WALLET" "$EVERNODE_DEPOOL" \
+        "${INPL_ELECTIONS_WORK_DIR}/tik-msg.boc" "$value" "$payload" \
+        "${KEYS_DIR}/${VALIDATOR_NAME}_1.keys.json");then
+    echoerr "###-ERROR: the tick did not reach the wallet."
+    exit 1
+fi
+Complete_And_Await "$trans_id" "$EVERNODE_WALLET" "$VALIDATOR_NAME" \
+    "The DePool's tick" Effect_DePool_Ticked "$EVERNODE_DEPOOL" "$before" || exit 1
+jq -cn --arg id "$trans_id" '{transaction_id: $id}'
+"""
+
+
+def _run_depool_program(store, config, program, label, environment_values, timeout):
+    """Run one of the DePool programs above; refused with the kit's own error lines."""
+    scripts_dir = _import_verification_context(store, config)
+    environment = os.environ.copy()
+    environment.update(environment_values)
+    result = process.execute_command(
+        ["bash", "-c", program],
+        cwd=scripts_dir,
+        env=environment,
+        timeout=timeout,
+        sensitive=True,
+        check=False,
+    )
+    if result.returncode:
+        path = _record_script_failure(store.node_directory(config["name"]), label, result)
+        reported = script_diagnostics(result)
+        raise process.OperationError(
+            f"The DePool's {label.removeprefix('depool-')} did not complete"
+            + ("\n" + "\n".join(reported) if reported else "")
+            + "\nFull output: "
+            + str(path)
+        )
+    return result
+
+
+def send_depool_terminator(store, config, depool_address, timeout=300):
+    """Send the DePool's terminator(), signed with its deployment key from keys/."""
+    _run_depool_program(
+        store, config, DEPOOL_TERMINATOR, "depool-terminator", {"EVERNODE_DEPOOL": depool_address}, timeout
+    )
+
+
+def tick_depool(store, config, depool_address, wallet_address, timeout=900):
+    """Send the DePool one ticktock() from the Safe and wait until it has run."""
+    result = _run_depool_program(
+        store, config, DEPOOL_TICK, "depool-tick",
+        {"EVERNODE_DEPOOL": depool_address, "EVERNODE_WALLET": wallet_address}, timeout,
+    )
+    try:
+        return json.loads(result.stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError) as exc:
+        raise process.OperationError("Could not read the result of the DePool's tick") from exc
+
+
 def verify_imported_depool(store, config, depool_address, timeout=300):
     """Read an imported DePool and check which wallet it uses."""
     scripts_dir = _import_verification_context(store, config)

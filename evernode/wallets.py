@@ -6,6 +6,8 @@ import os
 import re
 import signal
 import sys
+import textwrap
+import time
 
 from . import configuration, process, scripts, storage, ui
 
@@ -1095,6 +1097,153 @@ def depool_verify(store, config):
         "next": f"Run: evernode election start -n {config['name']} when the former node is fenced",
     }
 
+
+
+# depool terminate. The DePool's own way to close (DePool.sol terminator): no new stakes, every bid
+# refused, each stake back to its owner as its round completes, and once every round is empty the
+# next tick makes it self-destruct to the Safe.
+TERMINATE_WARNING = (
+    "Terminating closes the DePool for good: it takes no new stakes and refuses every bid. Each "
+    "stake goes back to its owner as its round completes, which needs a tick after each "
+    "validator-set change, and once every round is empty the DePool deletes itself and sends what "
+    "it has left to the Safe. This cannot be undone. Inform your participants first."
+)
+# DePoolRounds.sol RoundStep, by number.
+ROUND_STEPS = (
+    "pre-pooling", "pooling", "waiting for the validator's request", "waiting for the elector to accept the stake",
+    "waiting for validation to start", "waiting to learn whether it was elected", "waiting for the unfreeze",
+    "waiting for the reward", "completing", "completed",
+)
+TERMINATE_WAIT, TERMINATE_POLL = 120, 5
+
+
+def _terminate_profile(config):
+    """A deployed or imported DePool whose node bids no more."""
+    from . import elections  # elections imports this module
+
+    require_validator_type(config, "depool", "stake")
+    profile = _require_operational_depool(config, DEPLOYED_STAGES)
+    if elections.schedule_can_bid(config):
+        raise process.OperationError(
+            f"{config['name']}'s elections are on: run evernode election stop -n {config['name']} "
+            "first. A run would still bid through the DePool, which a closed DePool refuses"
+        )
+    return profile
+
+
+def _depool_or_gone(store, config, profile):
+    """The DePool's state, or None once its account is gone."""
+    try:
+        return scripts.read_depool_state(store, config, profile["depool_address"], profile["wallet_address"])
+    except process.OperationError:
+        if scripts.read_account_status(store, config, profile["depool_address"]) == "Nonexist":
+            return None
+        raise
+
+
+def _rounds_holding(state):
+    """The DePool's rounds that still hold a stake, each with what it waits for."""
+    held = []
+    for item in state.get("rounds") or []:
+        stake = int(str(item.get("stake") or 0), 0)
+        if not stake:
+            continue
+        step = int(str(item.get("step") or 0), 0)
+        held.append({
+            "round": str(item.get("id")),
+            "step": ROUND_STEPS[step] if 0 <= step < len(ROUND_STEPS) else str(step),
+            "stake_nanotokens": str(stake),
+        })
+    return held
+
+
+def _depool_key(store, config):
+    return store.node_directory(config["name"]) / "keys" / "depool.keys.json"
+
+
+def _require_depool_key(store, config):
+    """Only the DePool's deployment key may close it: a DePool depool prepare made has it here."""
+    if not _depool_key(store, config).is_file():
+        raise process.OperationError(
+            f"{config['name']} holds no key for its DePool: an imported DePool's key stays with its "
+            "owner. Close it with that key, calling terminator as the DePool's README shows, then run "
+            "this command again to move it along"
+        )
+
+
+def review_depool_terminate(store, config):
+    """Before the question: refuse what cannot run, print the DePool and, for an open one, the red
+    warning. Returns the question, or None for a DePool that is gone, which needs nothing."""
+    profile = _terminate_profile(config)
+    name, address = config["name"], profile["depool_address"]
+    state = _depool_or_gone(store, config, profile)
+    if state is None:
+        print(f"{name}'s DePool {address} is gone: it returned every stake and sent the rest to the Safe.")
+        return None
+    closed = bool(state.get("pool_closed"))
+    print(f"{name}'s DePool {address}: {'closed' if closed else 'open'}; "
+          f"its own balance {state.get('self_balance_tokens') or 'unknown'} tokens.")
+    for item in _rounds_holding(state):
+        tokens = f"{int(item['stake_nanotokens']) / 1e9:,.9f}".rstrip("0").rstrip(".")
+        print(f"  Round {item['round']}: {tokens} tokens, {item['step']}.")
+    if closed:
+        return (f"Send {name}'s closed DePool a tick from the Safe, so that its rounds that are due "
+                "complete? 1 token goes with it, and the DePool returns the change.")
+    _require_depool_key(store, config)
+    ui.alarm(textwrap.wrap(TERMINATE_WARNING, 76))
+    return "Are you sure you want to terminate depool?"
+
+
+def _await_closed(store, config, profile):
+    deadline = time.monotonic() + TERMINATE_WAIT
+    while True:
+        state = _depool_or_gone(store, config, profile)
+        if state is None or state.get("pool_closed"):
+            return state
+        if time.monotonic() >= deadline:
+            raise process.OperationError(
+                f"The terminator call was sent, but the DePool does not read closed after {TERMINATE_WAIT} s. "
+                "Run the command again to check: a closed DePool is not called twice"
+            )
+        time.sleep(TERMINATE_POLL)
+
+
+def depool_terminate(store, config):
+    """Under the locks: close the DePool if it is open, top up its proxies, tick it from the Safe,
+    and report what its rounds still hold. Run again after each validator-set change, until the
+    DePool is gone."""
+    from . import nodes  # nodes reaches the console; imported here, where it is needed
+
+    profile = _terminate_profile(config)
+    name, address = config["name"], profile["depool_address"]
+    gone = {"depool_address": address, "state": "gone",
+            "note": "The DePool returned every stake and sent what it had left to the Safe"}
+    state = _depool_or_gone(store, config, profile)
+    if state is None:
+        return config, gone
+    result = {"depool_address": address}
+    if not state.get("pool_closed"):
+        _require_depool_key(store, config)
+        scripts.send_depool_terminator(store, config, address)
+        result["terminator"] = "sent"
+        if _await_closed(store, config, profile) is None:
+            return config, {**gone, **result}
+    try:
+        fund_proxies(store, config)
+        result["tick"] = scripts.tick_depool(store, config, address, profile["wallet_address"])
+    except process.OperationError as exc:
+        raise process.OperationError(f"The DePool is closed. {exc}") from None
+    state = _depool_or_gone(store, config, profile)
+    if state is None:
+        return config, {**gone, **result}
+    until = int(nodes.fetch_chain_parameter(config, 34)["utime_until"])
+    return config, {
+        **result,
+        "state": "closed",
+        "rounds": _rounds_holding(state),
+        "next": f"Run evernode depool terminate -n {name} again after the next validator-set change, "
+                + time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(until)),
+    }
 
 def next_setup_command(config):
     name = config["name"]

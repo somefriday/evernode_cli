@@ -215,6 +215,7 @@ A pending Safe transaction to the elector, the DePool or the nominator contract 
 | [`depool deploy`](depool/deploy.md)               | Deploy the funded DePool.                                                  |
 | [`depool stake-initial`](depool/stake-initial.md) | Stake the validator assurance from the Safe into the DePool.               |
 | [`depool verify`](depool/verify.md)               | Check that an imported DePool belongs to this node's Safe.                 |
+| [`depool terminate`](depool/terminate.md)         | Close the DePool for good and move it along until it is gone.              |
 | [`depool info`](depool/info.md)                   | Show the DePool's rounds, this node's stake and pending Safe transactions. |
 | [`depool stake`](depool/stake.md)                 | Add an ordinary stake to the DePool from the Safe.                         |
 | [`depool withdraw`](depool/withdraw.md)           | Withdraw this node's stake from the DePool, or cancel a withdrawal.        |

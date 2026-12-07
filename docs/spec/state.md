@@ -178,7 +178,7 @@ commands.
 | `evernode-election.lock`              | the election lock                                               |
 | `SCRIPT.lock`                         | each kit script's lock against a second copy of itself          |
 | `ACCOUNT.boc`                         | the last fetched state of an account, named by its address hex  |
-| `stakeOrdinary.boc`, `withdraw-part.boc`, `withdraw-all.boc`, `cancel_withdrawal.boc`, `replenish.boc`, `recover-msg.boc`, `nominator-fund.boc`, `ACCOUNT_topup.boc` | the last message of each kind an operation built |
+| `stakeOrdinary.boc`, `withdraw-part.boc`, `withdraw-all.boc`, `cancel_withdrawal.boc`, `replenish.boc`, `recover-msg.boc`, `nominator-fund.boc`, `ACCOUNT_topup.boc`, `terminator-msg.boc`, `tik-msg.boc` | the last message of each kind an operation built |
 | `last-preparation.log`                | the last preparation's output, solo and nominator sequence      |
 | `unsent_transactions.log`             | counts of pending Safe transactions, from each DePool operation |
 | `nominator/`                          | the prepared contract: `manifest.json`, `code.boc`, `init.boc`, `factory-deploy.boc`, owner request bodies |

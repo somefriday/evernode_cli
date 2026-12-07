@@ -297,6 +297,55 @@ Command: [`depool verify`](../depool/verify.md). Code: `wallets.depool_verify`.
 2. Write `keys/depool.addr`.
 3. The stage becomes `imported`.
 
+### Terminate the DePool
+
+Command: [`depool terminate`](../depool/terminate.md). Code: `wallets.review_depool_terminate`,
+`wallets.depool_terminate`, `scripts.send_depool_terminator`, `scripts.tick_depool`.
+
+**Requires**
+
+- Validator type `depool`, stage `depool-deployed`, `ready-for-elections` or `imported`.
+- The node's elections off ([SETUP-9](properties.md#setup-9)): a run would still bid through the
+  DePool, which a closed DePool refuses.
+- To close it: the DePool's key, `keys/depool.keys.json`. An imported DePool's key stays with its
+  owner, who calls `terminator` with it; the command then moves the DePool along.
+
+**What closing does** (DePool.sol `terminator`, `updateRounds`, `participateInElections`)
+
+- The DePool takes no new stakes, and refuses every bid (`STATUS_DEPOOL_CLOSED`, the stake comes
+  back).
+- Stakes not at the elector go back to their owners at once. Those at the elector go back as their
+  rounds complete, which needs a tick after each validator-set change.
+- Its balance above the threshold goes to the Safe. Once every round is empty, the next tick makes it
+  self-destruct, sending the rest to the Safe.
+
+**Logic**
+
+1. Read the DePool (`scripts.read_depool_state`). An account that does not exist is a DePool that is
+   gone: nothing is asked or sent.
+2. Print it, open or closed, with each round that holds a stake and its step. An open DePool gets
+   the red warning and "Are you sure you want to terminate depool?"; a closed one, the question
+   whether to send it a tick.
+3. Under the node's operation and election locks, check again.
+4. An open DePool: send `terminator()`, signed with the DePool's key, and wait up to 120 s until it
+   reads closed.
+5. Top up the proxies, as an election run does (`wallets.fund_proxies`). A proxy that is frozen or
+   gone is refused.
+6. Send one tick (`ticktock`) from the Safe, signed through, and wait until the DePool has run it:
+   its account's last storage payment is later, or the account is gone.
+7. Report the rounds that still hold a stake and when to run again: after the next validator-set
+   change. Or report the DePool gone.
+
+**Result**
+
+The stage does not change. Each run moves the DePool's rounds along. Once it is gone, everything
+it held is with its owners and the Safe. `wallet drop` lets the node start over.
+
+**On failure**
+
+A closed DePool is never called twice: a run that stopped after the call reads it again. After
+the DePool closed, a failure says so.
+
 ## A nominator validator
 
 The Safe is the contract's *hot wallet*: it may tell the contract to bid and to recover, nothing

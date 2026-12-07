@@ -257,6 +257,7 @@ ELECTION_LOCKED_ACTIONS = (
     ("nominator", "submit"),
     # Moves the Safe's keys and rewrites env.sh, and removes a denominator's cycle.
     wallet_drop.ACTION,
+    ("depool", "terminate"),
 )
 
 
@@ -291,9 +292,13 @@ def handle_setup_action(store, args):
             elif action == wallet_drop.ACTION:
                 wallet_drop.warn(store, config)
                 question = wallet_drop.question(config)
+            elif action == ("depool", "terminate"):
+                # None once the DePool is gone: there is nothing left to send.
+                question = wallets.review_depool_terminate(store, config)
             else:
                 question = _confirmation_question(args, config)
-            ui.confirm_operation(args.yes, question)
+            if question is not None:
+                ui.confirm_operation(args.yes, question)
         if action == ("stake", "set") and args.amount is None and args.mode is None and not args.all_balance:
             args.mode = stake.ask_mode(store, config)
         if action in ELECTION_LOCKED_ACTIONS:
@@ -320,6 +325,8 @@ def handle_setup_action(store, args):
             )
         elif action == wallet_drop.ACTION:
             result_config, result = wallet_drop.drop(store, config)
+        elif action == ("depool", "terminate"):
+            result_config, result = wallets.depool_terminate(store, config)
         elif action == ("depool", "prepare"):
             result_config, result, phrase = wallets.depool_prepare(store, config)
             _print_new_secrets("DePool", result["depool_address"], [phrase])

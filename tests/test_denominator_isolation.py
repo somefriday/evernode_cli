@@ -40,8 +40,8 @@ KIT_ENV = KIT / "scripts" / "env.sh"
 # Files the denominator type adds to the kit; everything else in it must be untouched.
 NEW_KIT_FILES = {"scripts/denominator_cycle.sh"}
 # The help pages that name every type or every group, and so must gain the new one, and the
-# wallet group, which gained wallet drop later.
-GROWING_HELP = {"evernode", "evernode node setup", "evernode wallet"}
+# wallet and depool groups, which gained wallet drop and depool terminate later.
+GROWING_HELP = {"evernode", "evernode node setup", "evernode wallet", "evernode depool"}
 
 SAFE_MC = "-1:" + "a" * 64
 SAFE_BC = "0:" + "a" * 64
@@ -102,7 +102,7 @@ def _comparable(text):
     which argparse builds from every flag and choice, without the type flag's
     entry, whose description names the types, and with the new name taken out
     of the choice lists."""
-    lines = text.replace(",nominator,denominator", ",nominator").replace(",drop", "").splitlines()
+    lines = text.replace(",nominator,denominator", ",nominator").replace(",drop", "").replace(",terminate", "").splitlines()
     lines = lines[lines.index("") + 1:] if "" in lines else lines
     kept, skipping = [], False
     for line in lines:
