@@ -242,7 +242,7 @@ comments, tests and bug reports refer to it by that id. The format is in [rules.
   - `wallet send`;
   - `node restart`, `node update`, and `node lsync` for both nodes;
   - the install step of `node sync-scripts`;
-  - the payment of `vote propose --pay-from-safe`.
+  - the payment of `vote propose -n`.
 - **Why.** Two signers on one Safe race for the same queue and the same replay protection. A run
   also reads `env.sh` and the scripts as it goes, so they must not change under it.
 - **Enforced by.** `setup_actions.ELECTION_LOCKED_ACTIONS`, `elections.hold_election_lock`,
@@ -795,11 +795,11 @@ The feature these rules belong to is in [voting.md](voting.md).
 **A payment is asked about first.**
 
 - **Rule.** Money for a proposal leaves a wallet only through `vote propose`, which shows the
-  price and asks before it pays unless `--yes` is given. `--pay-from-safe` and `--pay-from` are
-  refused with every other vote command, and the engine's own `--from` with every command. A
-  wallet file pays only if neither it nor the key files it names can be read by other users. A
-  node's Safe pays only if it is in the masterchain, under the node lock, with the election lock
-  taken after the answer.
+  price and asks before it pays unless `--yes` is given. It pays from one wallet, named one way:
+  the `-n` node's Safe or `--pay-from FILE`. `--pay-from` is refused with every other vote
+  command, and the engine's own `--from` with every command. A wallet file pays only if neither
+  it nor the key files it names can be read by other users. A node's Safe pays only if it is in
+  the masterchain, under the node lock, with the election lock taken after the answer.
 - **Why.** A proposal's price is not returned.
 - **Enforced by.** `voting.handle_vote`, `voting.pay_and_propose`, `voting.wallet_payer`,
   `voting.require_masterchain_safe`; in the engine, `propose` in `vote/src/campaign.rs`.

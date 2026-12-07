@@ -30,7 +30,7 @@ evernode vote propose --burn --dry-run   # the hash and the price; sends nothing
 Solo and nominator validators:
 
 ```bash
-evernode vote propose -n validator01 --pay-from-safe --burn
+evernode vote propose -n validator01 --burn
 ```
 
 A DePool validator's Safe is in workchain 0 and cannot pay: use a payer wallet.
@@ -41,7 +41,7 @@ A DePool validator's Safe is in workchain 0 and cannot pay: use a payer wallet.
 evernode vote mint-wallet --name payer > payer.json   # a new masterchain wallet
 chmod 600 payer.json                                  # the file holds its secret key
 jq -r .address payer.json                             # send the price plus 3 tokens here
-evernode vote propose --from payer.json --burn        # the first payment deploys it
+evernode vote propose --pay-from payer.json --burn    # the first payment deploys it
 ```
 
 ## 2. Join the burn

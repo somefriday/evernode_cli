@@ -55,8 +55,8 @@ SENDING_COMMANDS = ("propose", *VOTING_COMMANDS)
 REFUSED_OPTIONS = {
     "--net": "evernode describes the network itself; run evernode-vote for a net file",
     "--secret": "secrets are never accepted as command arguments",
-    "--lock": "evernode names the lock itself: the node's election lock, for --pay-from-safe",
-    "--from": "pay with --pay-from FILE, which evernode checks and passes to the engine",
+    "--lock": "evernode names the lock itself: the node's election lock, when a -n node's Safe pays",
+    "--from": "pay with -n NAME, from that node's Safe, or --pay-from FILE, which evernode checks",
 }
 # --elector-code bundled: the elector evernode ships, compiled from vendor/elector. No hash
 # is pinned for it: a validator may replace the source.
@@ -88,23 +88,24 @@ def handle_vote(args):
         return run_engine(find_engine(), args.command, ["--help"])
     if args.command in VOTING_COMMANDS and (options.name or options.all):
         raise process.OperationError(managed_vote_refusal(args.command, options, rest))
-    paying = options.pay_from_safe or options.pay_from
-    if paying and args.command != "propose":
+    if options.pay_from and args.command != "propose":
         raise process.OperationError(
-            "--pay-from-safe and --pay-from pay only with propose, which shows the "
-            "price and asks first. Then vote for the hash it prints: sudo evernode vote join "
-            "on a server with managed nodes, or evernode vote cast --proposal HASH --watch "
-            "with key files"
+            "--pay-from pays only with propose, which shows the price and asks first. Then "
+            "vote for the hash it prints: sudo evernode vote join on a server with managed "
+            "nodes, or evernode vote cast --proposal HASH --watch with key files"
         )
-    if args.command == "propose" and not paying and "--dry-run" not in rest:
+    # propose pays from one wallet, named one way: the -n node's Safe, or a wallet file.
+    if args.command == "propose" and options.name and options.pay_from:
         raise process.OperationError(
-            "propose pays for the proposal: name the wallet, --pay-from-safe with -n NAME "
+            "Pay from one wallet: -n NAME pays from that node's Safe, --pay-from FILE from "
+            "the wallet the file describes; give one of them"
+        )
+    if args.command == "propose" and not (options.name or options.pay_from) and "--dry-run" not in rest:
+        raise process.OperationError(
+            "propose pays for the proposal: name the wallet, -n NAME for that node's Safe "
             "or --pay-from FILE (--dry-run pays nothing)"
         )
-    if options.pay_from_safe and not options.name:
-        raise process.OperationError(
-            "--pay-from-safe pays from one node's Safe: name the node with -n"
-        )
+    paying = args.command == "propose" and bool(options.name or options.pay_from)
     # A relay is a wallet file too: its key spends what carries every vote.
     if any(item == "--relay" or item.startswith("--relay=") for item in rest):
         require_private_wallet(Path(wallet_file(rest, "--relay")))
@@ -263,7 +264,8 @@ def managed_vote_refusal(command, options, rest):
         )
     return (
         f"Managed nodes vote through join: propose the change first (sudo evernode vote "
-        f"propose ... --pay-from-safe or --pay-from FILE), then sudo evernode vote join {nodes} "
+        f"propose -n NAME ..., which pays from that node's Safe, or --pay-from FILE), then "
+        f"sudo evernode vote join {nodes} "
         "--proposal HASH with the hash it prints"
     )
 
@@ -387,7 +389,8 @@ def read_key_ring(source, directory):
 
 
 def pay_and_propose(engine, rest, net, store, options):
-    """propose, paid from the wallet evernode was told to use.
+    """propose, paid from the wallet evernode was told to use: the -n node's Safe,
+    or the wallet a --pay-from file describes.
 
     A node's Safe pays under the node's operation and election locks, like
     every other spend from it. The engine takes the election lock itself,
@@ -399,7 +402,7 @@ def pay_and_propose(engine, rest, net, store, options):
         return run_engine(engine, "propose", rest, net)
     if options.pay_from:
         return paid_propose(engine, rest, net, options.yes, wallet_payer(Path(options.pay_from)))
-    # A DePool validator's Safe can never pay: say so before waiting for any lock.
+    # -n NAME: the node's Safe. A DePool validator's can never pay: say so before waiting for any lock.
     require_masterchain_safe(store.load_node_config(options.name))
     with store.acquire_operation_lock(options.name):
         safe = node_safe(store, store.load_node_config(options.name))

@@ -35,8 +35,8 @@ Code: `voting.handle_vote`, `voting.run_engine`.
 4. For every other command take evernode's own options and leave the rest for the engine.
 5. Refuse `cast`, `run` and `burn` with `-n` or `--all`
    ([VOTE-1](properties.md#vote-1)).
-6. Refuse a paying option with any command but `propose`, more than one paying option, and
-   `propose` with none, unless `--dry-run` ([VOTE-2](properties.md#vote-2)).
+6. Refuse `--pay-from` with any command but `propose`. Refuse `propose` with both `-n` and
+   `--pay-from`, and with neither unless `--dry-run` ([VOTE-2](properties.md#vote-2)).
 7. `check-elector` goes on in [Check an elector](#check-an-elector).
 8. Write the *description*: the endpoint and the nodes that vote.
    - The endpoint is `--endpoint`, else mainnet's public one. An empty `--endpoint` is refused. A
@@ -116,10 +116,10 @@ Command: [`vote propose`](../vote/propose.md). Code: `voting.pay_and_propose`,
 
 **Requires**
 
-- One paying wallet: `--pay-from-safe` or `--pay-from FILE`.
-- For `--pay-from-safe`: a node named with `-n`, whose Safe is in the masterchain
-  (`voting.require_masterchain_safe`). The config contract takes payment from nowhere else, so a
-  Safe in workchain 0 is refused.
+- One paying wallet: the Safe of the node named with `-n`, or `--pay-from FILE`. Both together are
+  refused, and so is neither, unless `--dry-run`.
+- For `-n`: a node whose Safe is in the masterchain (`voting.require_masterchain_safe`). The
+  config contract takes payment from nowhere else, so a Safe in workchain 0 is refused.
 - For `--pay-from FILE`: a wallet file in the format on the [propose page](../vote/propose.md).
   It and the key files it names must not be readable by other users.
 
@@ -131,8 +131,8 @@ Command: [`vote propose`](../vote/propose.md). Code: `voting.pay_and_propose`,
      that holds its key (`secret`, `keys` or `phrases`) goes into the description by its path,
      and the engine reads it. A file without one goes in as its content, with the seed phrase
      asked at a hidden prompt; a terminal is required. The phrase is never written.
-   - `--pay-from-safe`: take the node lock. Put the Safe's address and every custodian's key
-     file in the description. Pass the node's election lock to the engine as `--lock`.
+   - `-n`: take the node lock. Put the Safe's address and every custodian's key file in the
+     description. Pass the node's election lock to the engine as `--lock`.
 3. The engine opens the wallet as the type the file names, and refuses a key that does not fit
    it ([vote/README.md](../../vote/README.md#the-net-file)).
 4. The engine shows the change and its price and asks. `--yes` skips the question.
@@ -249,5 +249,5 @@ a file that does not start with `# Managed by evernode`.
 
 - A pass signs with the node's validator keys, not with the Safe. It takes no node lock and no
   election lock, and a scheduled election run does not wait for it.
-- Only `vote propose --pay-from-safe` uses the Safe. It holds the node lock while the engine
+- Only `vote propose -n` uses the Safe. It holds the node lock while the engine
   works and the election lock while it pays ([LOCK-2](properties.md#lock-2)).

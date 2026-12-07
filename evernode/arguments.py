@@ -657,8 +657,8 @@ def build_vote_option_parser():
     keys.add_argument(
         "-n",
         "--name",
-        help="This managed node (root): its validator keys vote; check-elector reads "
-        "the chain through its console",
+        help="This managed node (root): its validator keys vote; propose pays from "
+        "its Safe; check-elector reads the chain through its console",
     )
     keys.add_argument(
         "--all",
@@ -683,17 +683,11 @@ def build_vote_option_parser():
     p.add_argument(
         "--endpoint", metavar="URL", help=f"GraphQL endpoint; default: {DEFAULT_ENDPOINT}"
     )
-    payer = p.add_mutually_exclusive_group()
-    payer.add_argument(
-        "--pay-from-safe",
-        action="store_true",
-        help="propose: pay from the -n node's Safe with its key files",
-    )
-    payer.add_argument(
+    p.add_argument(
         "--pay-from",
         metavar="FILE",
-        help="propose: pay from the masterchain wallet this file describes; with no "
-        "key in it, its seed phrase is asked in the terminal",
+        help="propose: pay from the masterchain wallet this file describes, instead of "
+        "a -n node's Safe; with no key in it, its seed phrase is asked in the terminal",
     )
     p.add_argument("--yes", action="store_true", help="Pay without asking")
     return p

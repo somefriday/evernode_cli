@@ -320,12 +320,12 @@ option passes through unchanged; `--net`, `--secret`, `--lock` and `--from` are 
   read in place after evernode's checks (no symlink, root's, mode 0600). ever-node rewrites it at every
   election and keeps its mode, so it is always current. The control server listens on `127.0.0.1:5888`
   inside the node's container and is not published, so `control` cannot reach evernode nodes.
-- **`--pay-from-safe`** (`propose`, with `-n`): the node's Safe, its address in `keys/<node>.addr` and
+- **`-n NAME` on `propose`**: the payer is the node's Safe, its address in `keys/<node>.addr` and
   every custodian's `<node>_<i>.keys.json`. evernode holds the node's operation lock while `propose` shows
   the price, asks and pays, and passes the node's election lock as `--lock`: it is taken after the answer,
   so a question left open holds up no election run, and a run holding it means nothing is paid. A solo or nominator validator's Safe is
   in the masterchain and can pay; a DePool validator's is in workchain 0 and is refused.
-- **`--pay-from FILE`** (`propose`): a wallet file, read in place; neither it nor its key files may be
+- **`--pay-from FILE`** (`propose`, instead of `-n`): a wallet file, read in place; neither it nor its key files may be
   readable by other users. A file that holds its key goes into the pipe as its path, and this binary reads it. A file
   without one goes in as its content, with the seed phrase typed at a hidden prompt first as `phrases`;
   then `propose` shows the price and asks before it pays.

@@ -126,15 +126,16 @@ class VoteGroupTests(unittest.TestCase):
         cases = [
             (["cast", "--endpoint", "u", "--keyring", "k", "--net", "n.json"], "--net:"),
             (["mint-wallet", "--name", "payer", "--secret", "00"], "never accepted"),
-            (["propose", "--endpoint", "u", "--burn", "--pay-from-safe", "--lock", "/tmp/x"], "names the lock itself"),
+            (["propose", "--endpoint", "u", "--burn", "-n", "validator01", "--lock", "/tmp/x"], "names the lock itself"),
             (["cast", "--endpoint", "u", "--proposal", PROPOSAL], "signs with validator keys"),
             # a script's unset variable does not mean mainnet
             (["cast", "--endpoint", "", "--keyring", "k", "--proposal", PROPOSAL], "--endpoint is empty"),
-            (["run", "--endpoint", "u", "--keyring", "k", "--burn", "--pay-from", "w.json"], "pay only with propose"),
+            (["run", "--endpoint", "u", "--keyring", "k", "--burn", "--pay-from", "w.json"], "--pay-from pays only with propose"),
             # the engine's own --from would pass a wallet file evernode never checked
-            (["propose", "--endpoint", "u", "--burn", "--from", "w.json"], "--from: pay with --pay-from FILE"),
-            (["propose", "--endpoint", "u", "--burn"], "name the wallet, --pay-from-safe with -n NAME or --pay-from FILE"),
-            (["propose", "--endpoint", "u", "--burn", "--pay-from-safe"], "name the node with -n"),
+            (["propose", "--endpoint", "u", "--burn", "--from", "w.json"], "--from: pay with -n NAME, from that node's Safe, or --pay-from FILE"),
+            (["propose", "--endpoint", "u", "--burn"], "name the wallet, -n NAME for that node's Safe or --pay-from FILE"),
+            # one payer, named one way, before root is asked for
+            (["propose", "-n", "validator01", "--pay-from", "w.json", "--endpoint", "u", "--burn"], "Pay from one wallet"),
             (["propose", "--endpoint", "u", "--burn", "--pay-from", str(self.tmp / "none.json")], "No such file"),
             (["status", "-n", "validator01", "--endpoint", "u"], "sudo"),
             # D4: managed nodes vote through join
@@ -145,7 +146,7 @@ class VoteGroupTests(unittest.TestCase):
             (["burn", "-n", "validator01", "--endpoint", "u"], "propose the change first"),
             (["run", "--all", "--endpoint", "u", "--burn"], "then sudo evernode vote join --all"),
             # D10: every payment goes through propose, which asks first
-            (["run", "--endpoint", "u", "--keyring", "k", "--burn", "--pay-from-safe"], "pay only with propose"),
+            (["cast", "--endpoint", "u", "--keyring", "k", "--proposal", PROPOSAL, "--pay-from", "w.json"], "--pay-from pays only with propose"),
         ]
         for argv, message in cases:
             with self.subTest(argv=argv):
@@ -254,7 +255,7 @@ class VoteGroupTests(unittest.TestCase):
             (["check-elector", "--all", "--proposal", PROPOSAL], "reads one node"),
             (["check-elector", "-n", "validator01", "--endpoint", "u", "--proposal", PROPOSAL], "not both"),
             (["check-elector", "-n", "validator01", "--proposal", PROPOSAL], "sudo evernode vote check-elector"),
-            (["check-elector", "--pay-from", "w.json", "--proposal", PROPOSAL], "pay only with propose"),
+            (["check-elector", "--pay-from", "w.json", "--proposal", PROPOSAL], "--pay-from pays only with propose"),
         ]
         for argv, message in cases:
             with self.subTest(argv=argv):
@@ -313,7 +314,7 @@ class VoteGroupTests(unittest.TestCase):
             # mint-wallet's own --name is not evernode's -n
             self.assertEqual(self.vote("mint-wallet", "--name", "payer")[0], 0)
             self.assertEqual(self.vote("burn-key", "--help")[0], 0)
-        self.assertNotIn("--pay-from-safe", out.getvalue())
+        self.assertNotIn("--pay-from", out.getvalue())
         self.assertEqual(
             [(call["argv"], call["net"]) for call in self.calls()],
             [
@@ -360,7 +361,7 @@ class VoteGroupTests(unittest.TestCase):
             patch("evernode.voting.storage.validate_private_path"),
             patch("evernode.voting.elections.hold_election_lock") as election_lock,
         ):
-            code, _ = self.vote("propose", "-n", "validator01", "--pay-from-safe", "--burn", "--endpoint", "u", euid=0)
+            code, _ = self.vote("propose", "-n", "validator01", "--burn", "--endpoint", "u", euid=0)
         self.assertEqual(code, 0)
         # review 1, #21: one engine run shows the price, asks and pays, so what is paid is what was shown
         self.assertEqual(events, [("operation lock", 0), ("released", 1)])
@@ -396,7 +397,7 @@ class VoteGroupTests(unittest.TestCase):
             patch("evernode.voting.storage.NodeStateStore", return_value=store),
             patch("evernode.voting.storage.validate_private_path"),
         ):
-            code, err = self.vote("propose", "-n", "validator01", "--pay-from-safe", "--burn", "--endpoint", "u", euid=0)
+            code, err = self.vote("propose", "-n", "validator01", "--burn", "--endpoint", "u", euid=0)
         self.assertEqual(code, 1)
         self.assertIn("workchain 0, and the config contract takes payment only from the masterchain: "
                       "pay with --pay-from FILE", err)
@@ -462,7 +463,7 @@ class VoteGroupTests(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(self.vote("cast", "--help")[0], 0)
-        self.assertIn("--pay-from-safe", out.getvalue())
+        self.assertIn("--pay-from FILE", out.getvalue())
         self.assertEqual(self.calls()[-1]["argv"], ["cast", "--help"])
 
     def test_the_engine_is_the_release_this_evernode_speaks_to(self):

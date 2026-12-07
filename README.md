@@ -89,13 +89,13 @@ evernode node restart -n validator01      # after election stop; refuses while i
 Burn the config master key, set a param or upgrade code, by validator vote:
 
 ```bash
-sudo evernode vote propose -n validator01 --pay-from-safe --burn      # shows the price, asks, pays
+sudo evernode vote propose -n validator01 --burn                       # pays from its Safe: shows the price, asks
 sudo evernode vote join -n validator01 --proposal HASH                 # votes now and in every round, from cron
 sudo evernode vote status                                              # round end, elections, joined proposals
 sudo evernode vote history                                             # every proposal joined here, and its votes
 ```
 
-`--pay-from-safe` pays from a solo or nominator node's Safe. A DePool node's Safe
+`propose -n` pays from a solo or nominator node's Safe. A DePool node's Safe
 is in the node's workchain, 0 by default, and the config contract takes payment
 only from the masterchain: pay with `--pay-from FILE`, a masterchain wallet's
 file, instead ([Paying](voting_instruction.md#paying)).

@@ -7,7 +7,7 @@ round until the change is decided. Flags are in the
 [command reference](docs/README.md#network-config-votes).
 
 ```bash
-sudo evernode vote propose -n validator01 --pay-from-safe --burn      # registers and pays; prints the hash
+sudo evernode vote propose -n validator01 --burn                       # registers and pays; prints the hash
 sudo evernode vote join -n validator01 --proposal HASH                 # votes now and in every round
 sudo evernode vote status                                              # the round, the elections, joined proposals
 sudo evernode vote history                                             # what this server voted for
@@ -41,7 +41,7 @@ Register a change early in a round: a round it does not win counts as lost.
 ```bash
 evernode vote burn-key                   # the key the burn installs: nobody can sign with it
 evernode vote propose --burn --dry-run   # the hash and the price; sends nothing
-sudo evernode vote propose -n validator01 --pay-from-safe --burn
+sudo evernode vote propose -n validator01 --burn
 sudo evernode vote join -n validator01 --proposal 25276f466b97fe640e038b05aa3da9159a946ef7902fbecea11e8f93cf77a934
 ```
 
@@ -53,7 +53,7 @@ The burn's hash is the same on every network. Once the burn is accepted,
 ```bash
 evernode vote param 17                                                      # copy the JSON into p17.json and edit it
 evernode vote propose --param 17 --value-json "$(cat p17.json)" --dry-run   # the change, field by field, and the price
-sudo evernode vote propose -n validator01 --pay-from-safe --param 17 --value-json "$(cat p17.json)"
+sudo evernode vote propose -n validator01 --param 17 --value-json "$(cat p17.json)"
 sudo evernode vote join -n validator01 --proposal HASH
 ```
 
@@ -84,7 +84,7 @@ burn 22.8 tokens, a critical param about 22, a normal param 2 to 3. The wallet
 needs the price plus 3 tokens; the rest comes back.
 
 ```bash
-sudo evernode vote propose -n validator01 --pay-from-safe --burn      # the node's Safe: solo and nominator validators
+sudo evernode vote propose -n validator01 --burn                      # the node's Safe: solo and nominator validators
 evernode vote propose --pay-from payer.json --burn                    # any masterchain wallet, by its file, below
 ```
 
