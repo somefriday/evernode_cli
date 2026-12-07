@@ -204,6 +204,18 @@ With no election open, preparation writes its files into `elections/` itself.
 
 Nothing removes election directories.
 
+## Dropped setups
+
+`nodes/NAME/dropped/`, root-only, made by the first `wallet drop` ([SETUP-8](properties.md#setup-8)).
+Each drop adds a folder, `<UTC time>/`, holding:
+- `keys/`, with everything the node's `keys/` held;
+- the pool's work folder, `nominator/` or `denominator/`, if the node had one;
+- `record.json`: when, the validator type, the wallet profile, the settings, the pool's records, the
+  stage and the files moved.
+
+Folders named `<UTC time>-<type>/` are from the pool drops of 0.6.24 to 0.6.29. Nothing reads or
+removes them.
+
 ## Logs
 
 `nodes/NAME/logs/`.

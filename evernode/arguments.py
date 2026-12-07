@@ -368,6 +368,11 @@ def build_argument_parser():
         help="Keep the tokens at the address even if it has no contract",
     )
     q.add_argument("--yes", action="store_true")
+    q = wallet.add_parser(
+        "drop", help="Forget this node's Safe and pool; the node goes back to just after node create"
+    )
+    q.add_argument("-n", "--name", required=True)
+    q.add_argument("--yes", action="store_true", help="Drop without the question; the warning still shows")
     depool = groups.add_parser("depool").add_subparsers(dest="action", required=True)
     for command in ("prepare", "deploy", "stake-initial"):
         q = depool.add_parser(command)

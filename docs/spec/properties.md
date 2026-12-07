@@ -35,6 +35,7 @@ comments, tests and bug reports refer to it by that id. The format is in [rules.
 | [SETUP-5](#setup-5)   | A solo or nominator stake is a recorded number above the minimum.     |
 | [SETUP-6](#setup-6)   | A schedule is installed only for a finished setup.                    |
 | [SETUP-7](#setup-7)   | Withdrawn: a dropped pool's files are kept.                            |
+| [SETUP-8](#setup-8)   | A drop needs a node with no validator duty, and keeps every key.       |
 | [OP-1](#op-1)         | Every message lives 60 s.                                             |
 | [OP-2](#op-2)         | Success is the operation's effect on chain.                           |
 | [OP-3](#op-3)         | A reported failure is final.                                          |
@@ -472,7 +473,8 @@ Read-only commands (`depool info`, `stake status`, `nominator info`, `denominato
 
 **A dropped pool's files are kept.** `withdrawn`
 
-Withdrawn in 0.6.30 (`revert pool drop`): the pool drops were removed. The rule is kept below as it stood.
+Withdrawn in 0.6.30 (`revert pool drop`): the pool drops were removed, and `wallet drop` replaced
+them in 0.6.31 ([SETUP-8](#setup-8)). The rule is kept below as it stood.
 
 - **Rule.** Dropping a pool never deletes a file. The pool's key files and addresses move into a
   new root-only folder, `nodes/NAME/dropped/<UTC time>-<type>/`, beside `record.json`, which names
@@ -483,6 +485,26 @@ Withdrawn in 0.6.30 (`revert pool drop`): the pool drops were removed. The rule 
 - **Enforced by.** `pool_drop.drop_depool`, `pool_drop.drop_nominator`, `pool_drop.drop_denominator`,
   `pool_drop._keep`, `setup_actions.ELECTION_LOCKED_ACTIONS`, `denominator.ELECTION_LOCKED`.
 - **Checked by.** `tests/test_pool_drop.py`.
+
+### SETUP-8
+
+**A drop needs a node with no validator duty, and keeps every key.**
+
+- **Rule.** `wallet drop` runs only on a synchronized node that meets all of these:
+  - it is in neither the current nor the next validator set;
+  - it has no election schedule that can bid;
+  - it holds no validator key for the election open now.
+
+  Each is read again under the node's operation and election locks, and a reading that cannot be
+  made refuses. The drop sends nothing and never deletes a file: everything in `keys/` and the pool's
+  work folder move into a new root-only folder, `nodes/NAME/dropped/<UTC time>/`, beside
+  `record.json`.
+- **Why.** A node dropped while it holds a seat, or a bid that can still win one, leaves a round
+  without its validator, and the stake behind it open to a fine. What the Safe and the pool hold stays
+  on chain, and recovering it needs their keys.
+- **Enforced by.** `wallet_drop.refuse`, `wallet_drop.drop`, `wallet_drop._keep`,
+  `setup_actions.ELECTION_LOCKED_ACTIONS`.
+- **Checked by.** `tests/test_wallet_drop.py`.
 
 ## Operations from the Safe
 

@@ -205,6 +205,7 @@ A pending Safe transaction to the elector, the DePool or the nominator contract 
 | [`wallet recover`](wallet/recover.md) | Rebuild an imported Safe's keys from its seed phrases and check them against the chain. |
 | [`wallet verify`](wallet/verify.md)   | Check an imported Safe's custodians and threshold again.                                |
 | [`wallet send`](wallet/send.md)       | Send tokens from the node's Safe to any address.                                        |
+| [`wallet drop`](wallet/drop.md)       | Forget the node's Safe and pool, so that its setup can start over.                      |
 
 ## DePool validator
 

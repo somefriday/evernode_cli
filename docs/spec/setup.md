@@ -252,7 +252,8 @@ Command: [`depool deploy`](../depool/deploy.md). Code: `wallets.depool_deploy`,
   deploys nothing twice.
 - An active DePool that names another wallet was not constructed. An active account cannot be
   deployed again, so the node needs a new DePool. On a new network the constructor needs config
-  param 32, which exists only after the first validator-set switch.
+  param 32, which exists only after the first validator-set switch. [Drop the Safe](#drop-the-safe) lets the
+  node start over.
 
 ### The first stake
 
@@ -399,3 +400,61 @@ is next.
 
 A contract that differs from the manifest is refused, and each difference is named. Do not fund
 it.
+
+## Drop the Safe
+
+Command: [`wallet drop`](../wallet/drop.md). Code: `wallet_drop.refuse`, `warn`, `question`, `drop`.
+
+**Requires**
+
+- A role, and a Safe begun: a stage after `node-started`, or files in `keys/`. Any type, a new or an
+  imported Safe.
+- A synchronized node ([NODE-1](properties.md#node-1)).
+- A node that owes nothing as a validator ([SETUP-8](properties.md#setup-8)). Each of these refuses,
+  and the refusal names every one that applies:
+  1. the node is in the current validator set (`in_current_vset_p34`), until that round ends;
+  2. the node is in the next validator set (`in_next_vset_p36`), until that round ends;
+  3. its elections are on (`elections.schedule_can_bid`);
+  4. it holds a validator key for the election open now (`nodes.pending_election`).
+- Readings that can be made. A node that is not synchronized is refused, and so is a set the console
+  does not report or a key list that cannot be read.
+
+These are this node's own keys and schedule. Another server that validates with the same Safe and
+pool does so with its own node's keys.
+
+**Logic**
+
+1. Run the checks above.
+2. Print the Safe and the pool as read now:
+   - the Safe's status, balance and unsigned transactions, and what the elector owes a solo Safe;
+   - the DePool's rounds, the nominator contract's balance and stakes at the elector, or each pool's
+     stakers and funds.
+
+   What cannot be read is said, and the drop goes on.
+3. Print the red warning (`ui.alarm`). Ask "Are you sure you want to drop wallet and TYPE?", or "Are
+   you sure you want to drop wallet?" for a solo validator. `--yes` skips the question, never the
+   warning.
+4. Under the node's operation lock and its election lock, run the checks again.
+5. Remove the node's election schedule. After `election stop` only a denominator still has one: its
+   pools' cycle.
+6. Move everything in `keys/`, and the pool's work folder (`elections/nominator/` or
+   `elections/denominator/`), into a new folder, `nodes/NAME/dropped/<UTC time>/`, root-only, with
+   `record.json` ([state.md](state.md#dropped-setups)). `keys/` itself stays, because the node's
+   container mounts it.
+7. Remove the validator type, the wallet profile and the pool's records: `nominator`,
+   `nominator_tools_image`, `nominator_source` and `denominator`. Set the pool's settings to their
+   defaults, in the record and in `env.sh`. The stage becomes `node-started`.
+
+**Result**
+
+The node is as it was right after `node create`. It runs, with its node keys and its election
+history, and has no role, Safe or pool. Nothing was sent: the Safe and the pool, and all they hold,
+stay on chain, outside this node's management. `node setup` is next.
+
+A new Safe gives every type a new pool. `depool prepare` makes a new DePool key, and the nominator
+contract's and the pools' data name the new Safe.
+
+**On failure**
+
+A refused drop changes nothing. A drop that stops after moving files leaves them in its dropped
+folder; running it again moves what is left into a new one.

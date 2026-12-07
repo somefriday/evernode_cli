@@ -3,7 +3,7 @@
 import contextlib
 import sys
 
-from . import configuration, denominator, elections, nominator, nodes, process, scripts, stake, ui, wallets
+from . import configuration, denominator, elections, nominator, nodes, process, scripts, stake, ui, wallet_drop, wallets
 
 
 # Preparing the nominator contract compiles code and derives an address. It
@@ -255,6 +255,8 @@ ELECTION_LOCKED_ACTIONS = (
     ("nominator", "prepare"),
     ("nominator", "deploy"),
     ("nominator", "submit"),
+    # Moves the Safe's keys and rewrites env.sh, and removes a denominator's cycle.
+    wallet_drop.ACTION,
 )
 
 
@@ -286,6 +288,9 @@ def handle_setup_action(store, args):
                 question = _review_transaction(store, config, args)
             elif action == ("wallet", "send"):
                 question = _review_send(store, config, args)
+            elif action == wallet_drop.ACTION:
+                wallet_drop.warn(store, config)
+                question = wallet_drop.question(config)
             else:
                 question = _confirmation_question(args, config)
             ui.confirm_operation(args.yes, question)
@@ -313,6 +318,8 @@ def handle_setup_action(store, args):
                 amount=args.amount,
                 bounce=not args.no_bounce,
             )
+        elif action == wallet_drop.ACTION:
+            result_config, result = wallet_drop.drop(store, config)
         elif action == ("depool", "prepare"):
             result_config, result, phrase = wallets.depool_prepare(store, config)
             _print_new_secrets("DePool", result["depool_address"], [phrase])
