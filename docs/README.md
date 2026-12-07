@@ -219,6 +219,7 @@ A pending Safe transaction to the elector, the DePool or the nominator contract 
 | [`depool withdraw`](depool/withdraw.md)           | Withdraw this node's stake from the DePool, or cancel a withdrawal.        |
 | [`depool replenish`](depool/replenish.md)         | Top up the DePool's own operating balance.                                 |
 | [`depool confirm`](depool/confirm.md)             | Finish a Safe transaction that is short of signatures.                     |
+| [`depool drop`](depool/drop.md)                   | Forget the DePool, so that a new one can be prepared.                      |
 
 ## Solo and nominator stake
 

@@ -3,15 +3,17 @@
 import contextlib
 import sys
 
-from . import configuration, denominator, elections, nominator, nodes, process, scripts, stake, ui, wallets
+from . import configuration, denominator, elections, nominator, nodes, pool_drop, process, scripts, stake, ui, wallets
 
 
 # Preparing the nominator contract compiles code and derives an address. It
 # spends nothing, sends nothing and reads no chain state, so requiring a
 # synchronized console would only stop an operator inspecting what they are
 # about to deploy before the node has caught up. A wallet link for the owner
-# is built from the saved setup alone, so it needs no console either.
-OFFLINE_ACTIONS = (("nominator", "prepare"), ("nominator", "link"))
+# is built from the saved setup alone, so it needs no console either. A pool is
+# dropped most often when it is broken, and its node may be stopped: what the
+# pool holds is read if it can be, and the drop goes on if it cannot.
+OFFLINE_ACTIONS = (("nominator", "prepare"), ("nominator", "link"), *pool_drop.ACTIONS)
 
 
 def _require_setup_node(store, name, action):
@@ -255,6 +257,8 @@ ELECTION_LOCKED_ACTIONS = (
     ("nominator", "prepare"),
     ("nominator", "deploy"),
     ("nominator", "submit"),
+    # Stops the schedule and moves the pool's files a run reads.
+    *pool_drop.ACTIONS,
 )
 
 
@@ -286,6 +290,9 @@ def handle_setup_action(store, args):
                 question = _review_transaction(store, config, args)
             elif action == ("wallet", "send"):
                 question = _review_send(store, config, args)
+            elif action in pool_drop.ACTIONS:
+                pool_drop.warn(store, config, args.group)
+                question = pool_drop.question(args.group)
             else:
                 question = _confirmation_question(args, config)
             ui.confirm_operation(args.yes, question)
@@ -319,6 +326,8 @@ def handle_setup_action(store, args):
             _acknowledge_secret_backup()
         elif action == ("depool", "deploy"):
             result_config, result = wallets.depool_deploy(store, config)
+        elif action == ("depool", "drop"):
+            result_config, result = pool_drop.drop_depool(store, config)
         elif action == ("depool", "stake-initial"):
             result_config, result = wallets.depool_stake_initial(store, config)
         elif action == ("depool", "verify"):

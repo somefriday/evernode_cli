@@ -376,6 +376,13 @@ def build_argument_parser():
     q = depool.add_parser("verify")
     q.add_argument("-n", "--name", required=True)
     q = depool.add_parser(
+        "drop",
+        help="Forget this node's DePool, so that depool prepare makes a new one; "
+        "what the DePool holds stays in it",
+    )
+    q.add_argument("-n", "--name", required=True)
+    q.add_argument("--yes", action="store_true", help="Drop without the question; the warning still shows")
+    q = depool.add_parser(
         "info", help="Read this node's DePool, rounds and own participant stake"
     )
     q.add_argument("-n", "--name", required=True)

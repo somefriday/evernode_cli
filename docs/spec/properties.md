@@ -34,6 +34,7 @@ comments, tests and bug reports refer to it by that id. The format is in [rules.
 | [SETUP-4](#setup-4)   | The validator type decides the Safe's workchain.                      |
 | [SETUP-5](#setup-5)   | A solo or nominator stake is a recorded number above the minimum.     |
 | [SETUP-6](#setup-6)   | A schedule is installed only for a finished setup.                    |
+| [SETUP-7](#setup-7)   | A dropped pool's files are kept.                                      |
 | [OP-1](#op-1)         | Every message lives 60 s.                                             |
 | [OP-2](#op-2)         | Success is the operation's effect on chain.                           |
 | [OP-3](#op-3)         | A reported failure is final.                                          |
@@ -466,6 +467,19 @@ Read-only commands (`depool info`, `stake status`, `nominator info`, `denominato
 - **Why.** A run against an unfinished setup can only fail, every interval.
 - **Enforced by.** `cli.main`, `elections.enable_node_election_schedule`.
 - **Checked by.** `tests/test_node_setup.py`, `tests/test_solo_validation.py`.
+
+### SETUP-7
+
+**A dropped pool's files are kept.**
+
+- **Rule.** Dropping a pool never deletes a file. The pool's key files and addresses move into a
+  new root-only folder, `nodes/NAME/dropped/<UTC time>-<type>/`, beside `record.json`, which names
+  the pool, the stage and the files moved. The drop first removes the node's election schedule,
+  under the node's operation and election locks. The Safe's keys stay where they are.
+- **Why.** What the pool holds stays on chain, and recovering it can need the pool's own key, such
+  as a DePool's. A run that bid through a pool being forgotten would stake into it again.
+- **Enforced by.** `pool_drop.drop_depool`, `pool_drop._keep`, `setup_actions.ELECTION_LOCKED_ACTIONS`.
+- **Checked by.** `tests/test_pool_drop.py`.
 
 ## Operations from the Safe
 

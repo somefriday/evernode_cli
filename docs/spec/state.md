@@ -204,6 +204,13 @@ With no election open, preparation writes its files into `elections/` itself.
 
 Nothing removes election directories.
 
+## Dropped pools
+
+`nodes/NAME/dropped/`, root-only, made by the first drop ([SETUP-7](properties.md#setup-7)). Each
+drop adds a folder, `<UTC time>-<type>/`, holding the pool's files as they were and
+`record.json`: when, the type, the pool's and the Safe's addresses, the stage, the files moved.
+Nothing reads or removes them.
+
 ## Logs
 
 `nodes/NAME/logs/`.
