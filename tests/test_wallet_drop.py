@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from evernode import cli, process, role, wallet_drop
+from evernode import cli, configuration, process, role, wallet_drop
 from support import make_node_configuration
 
 SAFE = "-1:" + "a" * 64
@@ -288,11 +288,28 @@ class WalletDropTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("Pool A: idle; balance 2,000 tokens; 3 staker(s) with 1,000 tokens", out)
         schedule.assert_called_once_with("validator01")
-        self.assertEqual((saved["settings"]["DENOMINATOR_ADDRS"], saved["settings"]["DENOMINATOR_TOOLS_IMAGE"]), ("", ""))
+        # Denominator settings belong to a denominator's record only: they go with the role.
+        self.assertFalse(set(saved["settings"]) & set(configuration.DENOMINATOR_SETTINGS))
         self.assertFalse((self.node / "elections" / "denominator").exists())
         folder = self.archives()[-1]
         self.assertTrue((folder / "denominator").is_dir())
         self.assertIn("export DENOMINATOR_ADDRS=''", (self.node / "scripts" / "env.sh").read_text())
+
+    def test_the_record_left_is_one_the_store_accepts_for_every_type(self):
+        for kind in ("depool", "solo", "nominator", "denominator"):
+            with self.subTest(kind=kind):
+                code, out, saved, _ = self.drop("--yes", config=node(validator_type=kind))
+                self.assertEqual(code, 0, out)
+                configuration.validate_saved_node_config(saved, "validator01")
+
+    def test_a_record_the_store_would_refuse_stops_the_drop_before_anything_moves(self):
+        with patch("evernode.wallet_drop.configuration.validate_saved_node_config",
+                   side_effect=process.OperationError("Invalid saved environment settings")):
+            code, out, saved, schedule = self.drop("--yes")
+        self.assertEqual(code, 1)
+        self.assertIn("Invalid saved environment settings", out)
+        self.assert_nothing_changed(saved, schedule)
+        self.assertIn(f"export NOMINATOR_ADDR={NOMINATOR}", (self.node / "scripts" / "env.sh").read_text())
 
     def test_a_check_that_fails_only_under_the_lock_changes_nothing(self):
         code, out, saved, schedule = self.drop("--yes", election=None, later_election=ROUND_END)

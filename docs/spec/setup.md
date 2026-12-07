@@ -483,7 +483,9 @@ pool does so with its own node's keys.
 3. Print the red warning (`ui.alarm`). Ask "Are you sure you want to drop wallet and TYPE?", or "Are
    you sure you want to drop wallet?" for a solo validator. `--yes` skips the question, never the
    warning.
-4. Under the node's operation lock and its election lock, run the checks again.
+4. Under the node's operation lock and its election lock, run the checks again. Build the node's new
+   record and check it as the store will (`configuration.validate_saved_node_config`). A record the
+   store would refuse stops the drop before anything moves.
 5. Remove the node's election schedule. After `election stop` only a denominator still has one: its
    pools' cycle.
 6. Move everything in `keys/`, and the pool's work folder (`elections/nominator/` or
@@ -491,8 +493,9 @@ pool does so with its own node's keys.
    `record.json` ([state.md](state.md#dropped-setups)). `keys/` itself stays, because the node's
    container mounts it.
 7. Remove the validator type, the wallet profile and the pool's records: `nominator`,
-   `nominator_tools_image`, `nominator_source` and `denominator`. Set the pool's settings to their
-   defaults, in the record and in `env.sh`. The stage becomes `node-started`.
+   `nominator_tools_image`, `nominator_source` and `denominator`. Remove the denominator's settings,
+   which only a denominator's record may hold. Set the nominator settings to their defaults, and the
+   pool settings in `env.sh` too. The stage becomes `node-started`.
 
 **Result**
 

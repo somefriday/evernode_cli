@@ -39,8 +39,11 @@ SOLO_WARNING = (
 
 # The node's records that its pool's steps wrote, and the pool's settings, with their defaults.
 POOL_RECORDS = ("nominator", "nominator_tools_image", "nominator_source", "denominator")
+NOMINATOR_SETTINGS = {
+    key: configuration.DEFAULT_ENVIRONMENT[key] for key in ("NOMINATOR_ADDR", "NOMINATOR_TOOLS_IMAGE", "NOMINATOR_RESERVE")
+}
 POOL_SETTINGS = {
-    **{key: configuration.DEFAULT_ENVIRONMENT[key] for key in ("NOMINATOR_ADDR", "NOMINATOR_TOOLS_IMAGE", "NOMINATOR_RESERVE")},
+    **NOMINATOR_SETTINGS,
     **{key: configuration.DENOMINATOR_SETTINGS[key] for key in ("DENOMINATOR_ADDRS", "DENOMINATOR_TOOLS_IMAGE")},
 }
 
@@ -271,6 +274,20 @@ def _clear_environment(path, values):
         configuration.write_node_environment(path, present)
 
 
+def _forgotten(config):
+    """The node record as right after node create: no role, no pool records, the nominator settings
+    at their defaults, and no denominator settings, which only a denominator's record may hold."""
+    forgotten = {key: value for key, value in config.items() if key not in ("validator_type", "wallet", *POOL_RECORDS)}
+    if "settings" in config:
+        settings = {
+            key: value for key, value in (config.get("settings") or {}).items()
+            if key not in configuration.DENOMINATOR_SETTINGS
+        }
+        forgotten["settings"] = dict(settings, **{key: value for key, value in NOMINATOR_SETTINGS.items() if key in settings})
+    forgotten["setup_stage"] = "node-started"
+    return forgotten
+
+
 def drop(store, config):
     """Check again, under the node's locks; then remove what is left of the election schedule, move
     the keys and the pool's prepared files into the archive, and take the node back to just after
@@ -278,6 +295,8 @@ def drop(store, config):
     refuse(store, config)
     name = config["name"]
     kind = configuration.validator_type(config)
+    # Checked before anything moves: a record the store would refuse must not leave a drop half done.
+    forgotten = configuration.validate_saved_node_config(_forgotten(config), name)
     directory = store.node_directory(name)
     # A denominator's pools keep their cycle after election stop; with its addresses forgotten
     # and its keys moved it could only fail. The other types have no schedule left.
@@ -299,17 +318,11 @@ def drop(store, config):
         "setup_stage": config.get("setup_stage"),
         "files": moved,
     }, indent=2) + "\n")
-    settings = dict(config.get("settings") or {})
-    cleared = {key: value for key, value in POOL_SETTINGS.items() if key in settings}
-    config["settings"] = dict(settings, **cleared)
     _clear_environment(directory / "scripts" / "env.sh", POOL_SETTINGS)
-    for key in ("validator_type", "wallet", *POOL_RECORDS):
-        config.pop(key, None)
-    config["setup_stage"] = "node-started"
-    return config, {
+    return forgotten, {
         "dropped": kind,
         "wallet_address": profile.get("wallet_address"),
         "kept_in": str(folder),
-        "stage": config["setup_stage"],
+        "stage": forgotten["setup_stage"],
         "next": f"evernode node setup -n {name}",
     }
