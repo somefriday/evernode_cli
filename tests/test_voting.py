@@ -466,6 +466,9 @@ class VoteGroupTests(unittest.TestCase):
         self.vote("status", "--endpoint", "u")
         self.assertEqual([call["wrapped"] for call in self.calls()], ["1", "1", "1"])
         self.assertEqual(voting.ENGINE_WRAPPED, "EVERNODE_VOTE_WRAPPED")
+        # evernode's own part names none of them either
+        for option in voting.REFUSED_OPTIONS:
+            self.assertNotIn(option, out.getvalue())
 
     def test_the_engine_answers_for_itself(self):
         with patch.dict(os.environ, {"FAKE_ENGINE_EXIT": "3"}):

@@ -677,10 +677,9 @@ def build_vote_option_parser():
         prog="evernode vote COMMAND",
         add_help=False,
         allow_abbrev=False,
-        description="Options evernode adds to evernode-vote's own, which follow; "
-        "evernode passes --net itself. --elector-code bundled is the elector evernode "
-        "ships, and a directory is a FunC folder of the same layout; either compiles in "
-        "its tools image (needs Docker).",
+        description="Options evernode adds to evernode-vote's own, which follow. "
+        "--elector-code bundled is the elector evernode ships, and a directory is a FunC "
+        "folder of the same layout; either compiles in its tools image (needs Docker).",
     )
     keys = p.add_mutually_exclusive_group()
     keys.add_argument(
