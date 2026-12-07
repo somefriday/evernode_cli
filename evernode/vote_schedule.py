@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shlex
 import shutil
@@ -257,14 +258,27 @@ def leave(store, proposal):
     return 0
 
 
+# Every host's cron starts its tick at the same second. Before a due pass, a tick
+# waits a random part of this, so validators' votes do not all race for the
+# config contract's seqno at once. join's own pass does not wait.
+PASS_SPREAD_SECONDS = 30
+
+
+def due_entries(data, now):
+    return [e for e in data["proposals"] if e["state"] == "open" and e["next_pass_at"] <= now]
+
+
 def tick(store):
-    """Cron's minute: one pass for every open proposal that is due. A tick that
-    finds another pass running leaves the minute to it."""
+    """Cron's minute: one pass for every open proposal that is due. Before one, it
+    waits a random 0 to PASS_SPREAD_SECONDS seconds without the store lock. A tick
+    that finds another pass running leaves the minute to it."""
+    if due_entries(store.load(), int(time.time())):
+        time.sleep(random.uniform(0, PASS_SPREAD_SECONDS))
     try:
         with store.locked():
             data = store.load()
             now = int(time.time())
-            due = [e for e in data["proposals"] if e["state"] == "open" and e["next_pass_at"] <= now]
+            due = due_entries(data, now)
             if due:
                 engine = voting.find_engine()
                 for entry in due:

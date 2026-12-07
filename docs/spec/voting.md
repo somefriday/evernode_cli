@@ -186,8 +186,11 @@ Code: `vote_schedule.tick`, `vote_schedule.run_due_pass`, `vote_schedule.run_pas
 
 **Logic**
 
-1. `vote tick` takes the vote lock. If it is held, the tick ends without output.
-2. For each open proposal whose next pass is due:
+1. When a pass is due, `vote tick` first waits a random 0 to 30 s (`PASS_SPREAD_SECONDS`), without
+   the lock: every host's cron starts at the same second, and external votes sent at once race for
+   the config contract's seqno. A join's own pass does not wait.
+2. `vote tick` takes the vote lock. If it is held, the tick ends without output.
+3. For each open proposal whose next pass is due:
    1. Find every joined key ring again. A managed node's is read in place. One in a container is
       copied into a private temporary file in `voting/` for the pass. One that cannot be read is
       noted. If none can be read, the pass fails.
@@ -201,13 +204,13 @@ Code: `vote_schedule.tick`, `vote_schedule.run_due_pass`, `vote_schedule.run_pas
    4. Save each vote the moment the engine reports it counted
       ([VOTE-4](properties.md#vote-4)).
    5. Kill a pass that runs 600 s.
-3. A pass that ended with a report:
+4. A pass that ended with a report:
    - the proposal is still open: store the progress and the time of the next pass, which the
      engine names. If a key ring could not be read, the next pass is at most 60 s away;
    - the proposal ended: store its state, `applied` or `not applied`, and remove its endpoint.
-4. A pass that failed: keep the votes it reported, store the error, and leave the proposal due.
+5. A pass that failed: keep the votes it reported, store the error, and leave the proposal due.
    The next minute tries again.
-5. Remove the cron file when no proposal is open.
+6. Remove the cron file when no proposal is open.
 
 What a pass checks, when it votes and when it calls the next pass are the engine's rules:
 [vote/README.md](../../vote/README.md#commands), `follow`.

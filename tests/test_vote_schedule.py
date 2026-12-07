@@ -107,6 +107,7 @@ class ScheduleTests(unittest.TestCase):
             patch("evernode.vote_schedule.os.geteuid", return_value=0),
             patch("evernode.voting.os.geteuid", return_value=0),
             patch("evernode.vote_schedule.elections.cron_daemon_state", return_value="running"),
+            patch("evernode.vote_schedule.PASS_SPREAD_SECONDS", 0),
             patch.dict(os.environ, {"FAKE_ENGINE_LOG": str(self.log), "FAKE_REPLIES": str(self.replies)}),
         ):
             context.start()
@@ -288,6 +289,21 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(due["last_pass"]["error"], "the endpoint's newest block is 400 s old")
         self.assertIn("pass failed", out)
         self.assertEqual(other["next_pass_at"], now + 3600)
+
+    def test_a_due_pass_waits_a_random_part_of_the_spread_and_join_does_not(self):
+        now = int(time.time())
+        self.reply({"report": report(next_pass_at=now)}, {"report": report(next_pass_at=now - 5)})
+        with patch("evernode.vote_schedule.PASS_SPREAD_SECONDS", 30), patch("evernode.vote_schedule.time.sleep") as sleep:
+            self.join()
+            sleep.assert_not_called()
+            self.reply({"report": report(next_pass_at=now + 600)})
+            self.run_vote("tick")
+            [(wait,), _] = sleep.call_args
+            self.assertTrue(0 <= wait <= 30, wait)
+            sleep.reset_mock()
+            self.run_vote("tick")  # nothing due: no wait, no pass
+            sleep.assert_not_called()
+        self.assertEqual(len(self.calls()), 3, "join's preview and pass, then one tick's pass")
 
     def test_a_tick_writes_each_pass_result_once(self):
         """The engine prints every pass's result itself; evernode printed it a
