@@ -66,7 +66,7 @@ pub fn run(net: &Net, node: Option<&str>, change: Change, given: &HashBytes, sou
     let hash = *current.repr_hash();
     let same = if hash == code_hash { ", the same code" } else { "" };
     println!("{}", line("baseline", PASS, &format!("current elector read from {from}: code {}…{same}", short(&hash))));
-    let (outcomes, not_run) = match suite(&cfg, &current, &code, &data) {
+    let outcomes = match suite(&cfg, &current, &code, &data) {
         Ok(outcomes) => outcomes,
         Err(e) => {
             println!("{}", line("tests", FAIL, &format!("the cases cannot run: {e:#}")));
@@ -88,16 +88,13 @@ pub fn run(net: &Net, node: Option<&str>, change: Change, given: &HashBytes, sou
     };
     println!("{instructions}");
     let changed = outcomes.iter().filter(|o| report::Diff::of(o).changed()).count();
-    let mut text = match changed {
+    let text = match changed {
         0 => format!("{} cases against the current elector: all the same", outcomes.len()),
         n => format!("{} cases against the current elector: {} the same, {n} changed", outcomes.len(), outcomes.len() - n),
     };
-    if let Some(not_run) = report::not_run(&not_run) {
-        text += &format!("; {not_run}");
-    }
     println!("{}", line("tests", if changed == 0 { "SAME" } else { "CHANGED" }, &text));
     println!();
-    for detail in report::details(&outcomes, &report::Colour::detect()).into_iter().chain(report::not_run_details(&not_run)) {
+    for detail in report::details(&outcomes, &report::Colour::detect()) {
         println!("{detail}");
     }
     Ok(matches && found.unknown.is_none())
@@ -113,7 +110,7 @@ fn line(check: &str, status: &str, text: &str) -> String {
 
 /// Every case on the current code and on the candidate, from states made on the current code under the
 /// network's params.
-fn suite(cfg: &ConfigAccount, current: &Cell, candidate: &Cell, data: &Cell) -> Result<(Vec<cases::Outcome>, Vec<cases::NotRun>)> {
+fn suite(cfg: &ConfigAccount, current: &Cell, candidate: &Cell, data: &Cell) -> Result<Vec<cases::Outcome>> {
     let to = proposal::to_ever;
     let (current, candidate, data) = (to(current)?, to(candidate)?, to(data)?);
     let params = cfg.params.root().clone().context("the config has no params")?;

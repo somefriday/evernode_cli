@@ -6,7 +6,7 @@ use std::io::IsTerminal;
 
 use ever_block::{Cell, Deserializable, Grams, SliceData, UInt256};
 
-use super::cases::{NotRun, Outcome, method};
+use super::cases::{Outcome, method};
 use super::sandbox::{EVER, Run, Sent};
 
 /// Where the table and the case blocks start: under the lines' text.
@@ -249,27 +249,6 @@ impl Instructions {
     }
 }
 
-/// The cases that did not run, with their reasons: `2 not run: param 16's minimum number of validators is 1`.
-pub fn not_run(cases: &[NotRun]) -> Option<String> {
-    let mut reasons: Vec<&str> = Vec::new();
-    for case in cases {
-        if !reasons.contains(&case.reason.as_str()) {
-            reasons.push(&case.reason);
-        }
-    }
-    (!cases.is_empty()).then(|| format!("{} not run: {}", cases.len(), reasons.join("; ")))
-}
-
-/// The cases that did not run, by name, under the changed cases.
-pub fn not_run_details(cases: &[NotRun]) -> Vec<String> {
-    if cases.is_empty() {
-        return vec![];
-    }
-    let mut lines = vec![String::new(), format!("{INDENT}NOT RUN")];
-    lines.extend(cases.iter().map(|c| format!("{INDENT}{}: {}", c.name, c.reason)));
-    lines
-}
-
 /// `1,234`
 pub fn thousands(n: usize) -> String {
     let digits = n.to_string();
@@ -332,15 +311,6 @@ mod tests {
         let outcomes = [Outcome { name: "x: y", current: run(0, None, 1), new: unknown }];
         let found = Instructions::of(&outcomes);
         assert_eq!(found.unknown, Some(("x: y", UInt256::from([7; 32]), 118)));
-    }
-
-    #[test]
-    fn cases_that_did_not_run_are_counted_with_their_reasons() {
-        let reason = || "param 16's minimum number of validators is 1".to_string();
-        let cases = [NotRun { name: "a: b", reason: reason() }, NotRun { name: "c: d", reason: reason() }];
-        assert_eq!(not_run(&cases).unwrap(), "2 not run: param 16's minimum number of validators is 1");
-        assert_eq!(not_run(&[]), None);
-        assert_eq!(not_run_details(&cases)[2], format!("{INDENT}a: b: param 16's minimum number of validators is 1"));
     }
 
     #[test]

@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "evernode-vote"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "adnl",
  "anyhow",

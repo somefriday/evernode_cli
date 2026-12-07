@@ -7,7 +7,7 @@ use ever_block::{Cell, MsgAddressInt, UInt256};
 
 use super::messages::{self, Bid};
 use super::sandbox::{Arg, EVER, Input, Run, Sandbox, masterchain};
-use super::states::{self, Ctx, MAX_FACTOR, State, States, Validator, activate, complaint_against, complaint_fine, complaint_price, storage, unreachable};
+use super::states::{self, Ctx, MAX_FACTOR, State, States, Validator, activate, complaint_against, complaint_fine, complaint_price, storage};
 
 /// What a test bid that must be refused carries: above 1/4096 of any total the suite builds, so it is refused
 /// for the reason it tests and not for its size.
@@ -310,34 +310,18 @@ pub struct Outcome {
     pub new: Run,
 }
 
-/// A case that did not run: the network's params rule out its state.
-pub struct NotRun {
-    pub name: &'static str,
-    pub reason: String,
-}
-
 /// Runs every case twice from its state: after an upgrade to the current code, and after one to the
-/// candidate. `current` and `candidate` give each run's upgrade message body and the code it installs. A case
-/// whose state the network's params rule out does not run.
-pub fn run(states: &mut States, current: (&Cell, &UInt256), candidate: (&Cell, &UInt256)) -> Result<(Vec<Outcome>, Vec<NotRun>)> {
-    let (mut outcomes, mut not_run) = (Vec::new(), Vec::new());
+/// candidate. `current` and `candidate` give each run's upgrade message body and the code it installs.
+pub fn run(states: &mut States, current: (&Cell, &UInt256), candidate: (&Cell, &UInt256)) -> Result<Vec<Outcome>> {
+    let mut outcomes = Vec::new();
     for case in cases() {
-        let mut sb = match states.get(case.state) {
-            Ok(sb) => sb,
-            Err(e) => match unreachable(&e) {
-                Some(reason) => {
-                    not_run.push(NotRun { name: case.name, reason });
-                    continue;
-                }
-                None => return Err(e),
-            },
-        };
+        let mut sb = states.get(case.state)?;
         let input = (case.input)(&states.ctx, &mut sb).with_context(|| format!("{}: its input cannot be made", case.name))?;
         let current = after_upgrade(sb.clone(), current, &input).with_context(|| format!("{}: on the current code", case.name))?;
         let new = after_upgrade(sb, candidate, &input).with_context(|| format!("{}: on the candidate", case.name))?;
         outcomes.push(Outcome { name: case.name, current, new });
     }
-    Ok((outcomes, not_run))
+    Ok(outcomes)
 }
 
 /// The upgrade message from param 0's address, as an accepted vote sends it, then the case's input.

@@ -26,23 +26,6 @@ pub const BLOCK: u32 = 60;
 /// its passes a complaint on any code, since the reference never saves a vote (see `complaint_filed`).
 const GENESIS_WEIGHT: u64 = 1_000_000;
 
-/// A state the network's params rule out, with the reason: its cases do not run.
-#[derive(Debug)]
-pub struct Unreachable(pub String);
-
-impl std::fmt::Display for Unreachable {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Unreachable {}
-
-/// The reason, when `error` says a state is ruled out by the network's params.
-pub fn unreachable(error: &anyhow::Error) -> Option<String> {
-    error.downcast_ref::<Unreachable>().map(|u| u.0.clone())
-}
-
 pub fn seed(label: &str) -> [u8; 32] {
     Sha256::digest(format!("evernode elector check: {label}")).into()
 }
@@ -363,10 +346,10 @@ impl States {
                 let mut p16 = SliceData::load_cell(sb.param(16)?.context("no config param 16")?)?;
                 p16.move_by(32)?;
                 let min = p16.get_next_u16()? as usize;
-                if min < 2 {
-                    return Err(Unreachable(format!("param 16's minimum number of validators is {min}")).into());
-                }
-                ensure!(min <= VALIDATORS, "param 16 asks for {min} validators: the suite has {VALIDATORS}");
+                ensure!(
+                    (2..=VALIDATORS).contains(&min),
+                    "param 16's minimum number of validators is {min}: the suite needs 2 to {VALIDATORS}"
+                );
                 let mut sb = self.bids(min - 1)?;
                 sb.now = storage(&sb)?.elect()?.elect_close;
                 sb
@@ -461,19 +444,4 @@ pub fn complaint_price(sb: &Sandbox, body: &Cell) -> Result<u128> {
     let run = sb.run(&Input::Get { method: "complaint_storage_price", args: vec![Arg::Int(bits as i64), Arg::Int(refs as i64), Arg::Int(expire_in)] }, false)?;
     let price = run.values.filter(|_| run.success).context("complaint_storage_price fails")?;
     price.parse().with_context(|| format!("complaint_storage_price returns {price}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The suite skips a ruled-out state's cases even when the state is made from it through other states.
-    #[test]
-    fn a_ruled_out_state_is_known_through_the_states_made_from_it() {
-        let error = anyhow::Error::new(Unreachable("param 16's minimum number of validators is 1".into()))
-            .context("the state FewBidsClosed cannot be made")
-            .context("the state ElectionsFailed cannot be made");
-        assert_eq!(unreachable(&error).as_deref(), Some("param 16's minimum number of validators is 1"));
-        assert_eq!(unreachable(&anyhow::anyhow!("the elector announced no election")), None);
-    }
 }

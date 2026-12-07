@@ -143,9 +143,7 @@ Each run gives four observations. Three decide whether the case changed:
   the elector decides and sends; yellow for a change in storage alone; none for gas. The words carry the same
   information without colour.
 - **The tests' line** is `SAME` when no case changed and `CHANGED` when some did. It is `FAIL` when the suite cannot
-  run.
-- **A case whose state the network's params rule out** does not run. The tests' line counts such cases with the
-  reason, and a `NOT RUN` block lists them by name. A state that fails for any other reason fails the suite.
+  run, for example when param 16's minimum number of validators is outside 2 to the suite's 40.
 - **The instructions' line** counts the instruction sites of the candidate the cases ran and their kinds, and names
   the kinds today's elector does not run. An instruction ever-vm does not know stops its case with exit code 6 and
   fails the line, which names the site and the case.
@@ -209,9 +207,7 @@ complaint not found`; `registered`; `accepted, the target fined`.
     only with its whole election;
   - `unfreeze: a banned stake kept back`: no code sets `banned`;
   - `install: the election not among the past ones`: the elections write both together.
-- **The network makes them unreachable:** `tick: hold: fewer bids than the minimum number of validators` and
-  `tick: hold: failed earlier, no new stakes` while param 16's minimum is below 2 (they then do not run);
-  `hold: no set reaches the minimum total`, while param 16's minimum
+- **The network makes them unreachable:** `hold: no set reaches the minimum total`, while param 16's minimum
   number of validators times param 17's minimum stake is at least its minimum total stake (mainnet: 13 × 10,000
   ≥ 100,000 tokens); `upgrade_code` and `conduct_elections` without config param 0, and `announce_new_elections`
   when the elector is not at the address param 1 names.
