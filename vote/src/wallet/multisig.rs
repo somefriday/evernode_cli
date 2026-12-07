@@ -22,7 +22,7 @@ use super::ever_wallet::TTL;
 use super::{Message, Transfer, Wallet};
 use crate::config::ConfigAccount;
 use crate::graphql::Graphql;
-use crate::{now, short};
+use crate::{Stop, now, short};
 
 static ABI: LazyLock<Contract> =
     LazyLock::new(|| serde_json::from_str(include_str!("../../res/SafeMultisigWallet.abi.json")).expect("the multisig ABI parses"));
@@ -134,20 +134,18 @@ fn pending(cfg: &ConfigAccount, wallet: &StdAddr, account: &Cell) -> Result<Vec<
         .collect()
 }
 
-/// The wallet's keys that are custodians of its account: (custodian index, key).
-fn signers<'a>(wallet: &'a Wallet, custodians: &[Custodian]) -> Vec<(u8, &'a SigningKey)> {
-    wallet.keys.iter().filter_map(|k| custodians.iter().find(|c| c.pubkey == public(k)).map(|c| (c.index, k))).collect()
-}
-
-/// Refuses a wallet whose keys cannot sign for `account`: one that answers no multisig getter (an EverWallet
-/// of another key, for one) or none of whose keys is a custodian.
-pub(super) fn can_sign(wallet: &Wallet, cfg: &ConfigAccount, account: &Cell) -> Result<()> {
+/// How many custodians `account` has, and which of them the wallet's keys are: (custodian index, key). Neither
+/// failure changes with another try, so each ends the command (`Stop`): an account that answers no multisig
+/// getter is not a multisig, and keys that are not custodians cannot sign for it.
+fn signers<'a>(wallet: &'a Wallet, cfg: &ConfigAccount, account: &Cell) -> Result<(usize, Vec<(u8, &'a SigningKey)>)> {
     let addr = &wallet.address;
-    let custodians = custodians(cfg, addr, account).with_context(|| {
-        format!("{}: its account is neither the EverWallet of its key nor a multisig that names its custodians: is the seed phrase or key this wallet's?", wallet.name)
-    })?;
-    ensure!(!signers(wallet, &custodians).is_empty(), "{}: none of its keys is a custodian of {addr}", wallet.name);
-    Ok(())
+    let custodians = custodians(cfg, addr, account)
+        .map_err(|e| Stop(format!("{}: {addr} is not a multisig: it does not answer getCustodians ({e:#}). Is its type right?", wallet.name)))?;
+    let ours: Vec<_> = wallet.keys.iter().filter_map(|k| custodians.iter().find(|c| c.pubkey == public(k)).map(|c| (c.index, k))).collect();
+    if ours.is_empty() {
+        return Err(Stop(format!("{}: none of its keys is a custodian of {addr}: is the key or seed phrase this wallet's?", wallet.name)).into());
+    }
+    Ok((custodians.len(), ours))
 }
 
 pub(super) fn transfer(wallet: &Wallet, chain: &Graphql, cfg: &ConfigAccount, dest: &StdAddr, value: u128, payload: Cell) -> Result<Transfer> {
@@ -155,11 +153,9 @@ pub(super) fn transfer(wallet: &Wallet, chain: &Graphql, cfg: &ConfigAccount, de
     let mut account = chain.account(addr)?.with_context(|| format!("{}: no such account", wallet.name))?;
     // every step adds a confirmation, so this ends
     loop {
-        let custodians = custodians(cfg, addr, &account)?;
-        let ours = signers(wallet, &custodians);
-        ensure!(!ours.is_empty(), "{}: none of its keys is a custodian of {addr}", wallet.name);
+        let (custodians, ours) = signers(wallet, cfg, &account)?;
         // what this message does, for the multi-step transfers of several custodians
-        let (step, message) = if custodians.len() == 1 {
+        let (step, message) = if custodians == 1 {
             let tokens = [
                 AbiValue::address(dest.clone()).named("dest"),
                 AbiValue::uint(128, value).named("value"),
@@ -202,7 +198,7 @@ pub(super) fn transfer(wallet: &Wallet, chain: &Graphql, cfg: &ConfigAccount, de
         if let Some(sent) = tx.sent_to(dest) {
             return Ok(Transfer::Sent(sent.hash));
         }
-        ensure!(custodians.len() > 1, "{}: sendTransaction ran but sent nothing (balance too low?)", wallet.name);
+        ensure!(custodians > 1, "{}: sendTransaction ran but sent nothing (balance too low?)", wallet.name);
         account = chain.account_after(addr, tx.lt)?;
     }
 }
@@ -266,25 +262,24 @@ mod tests {
         (addr, account)
     }
 
-    /// A wrong seed phrase or key file is refused before anything is paid: on an EverWallet of another key, and
-    /// on a multisig whose custodians do not include the key; a custodian's key passes.
+    /// A transfer signs only with custodians' keys. An account that is not a multisig, or keys that are not its
+    /// custodians, end the command (`Stop`): another try would fail the same way. A custodian's key signs.
     #[test]
-    fn keys_that_cannot_sign_are_refused_before_paying() {
+    fn a_transfer_stops_on_keys_that_are_not_custodians() {
         let cfg = config_account();
         let other = SigningKey::from_bytes(&[0x77; 32]);
         let wallet = |address: &StdAddr, keys: Vec<SigningKey>| Wallet { name: "payer".into(), kind: crate::wallet::Kind::Multisig, address: address.clone(), keys };
-        // the EverWallet of another key: the file is read as a multisig, and the account answers no getter
-        let mine = SigningKey::from_bytes(&[0x21; 32]);
-        let (addr, account) = super::super::ever_wallet::mint(&HashBytes(mine.verifying_key().to_bytes()), 100 * EVER).unwrap();
-        let e = wallet(&addr, vec![other.clone()]).can_sign(&cfg, Some(&account)).unwrap_err();
-        assert!(format!("{e:#}").contains("is the seed phrase or key this wallet's?"), "{e:#}");
+        // an EverWallet named a multisig: it answers no multisig getter
+        let (addr, account) = super::super::ever_wallet::mint(&HashBytes(other.verifying_key().to_bytes()), 100 * EVER).unwrap();
+        let e = signers(&wallet(&addr, vec![other.clone()]), &cfg, &account).expect_err("refused");
+        assert!(e.downcast_ref::<Stop>().is_some() && format!("{e:#}").contains("is not a multisig"), "{e:#}");
         let custodians = keys(2);
         let (addr, account) = deploy(&cfg, &custodians, 1);
-        let e = wallet(&addr, vec![other.clone()]).can_sign(&cfg, Some(&account)).unwrap_err();
-        assert!(format!("{e:#}").contains("none of its keys is a custodian"), "{e:#}");
-        wallet(&addr, vec![custodians[1].clone()]).can_sign(&cfg, Some(&account)).unwrap();
-        // no account yet: the balance check says what it lacks
-        wallet(&addr, vec![other]).can_sign(&cfg, None).unwrap();
+        let e = signers(&wallet(&addr, vec![other]), &cfg, &account).expect_err("refused");
+        assert!(e.downcast_ref::<Stop>().is_some() && format!("{e:#}").contains("none of its keys is a custodian"), "{e:#}");
+        let custodian = wallet(&addr, vec![custodians[1].clone()]);
+        let (count, ours) = signers(&custodian, &cfg, &account).unwrap();
+        assert_eq!((count, ours.len()), (2, 1));
     }
 
     /// Replay protection wants every message newer than the last one accepted, to the millisecond, getter

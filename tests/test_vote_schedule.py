@@ -810,7 +810,7 @@ class ScheduleTests(unittest.TestCase):
 
 
 class PaymentTests(unittest.TestCase):
-    """D10: --from FILE shows the price and asks before paying, like the other two."""
+    """D10: --pay-from FILE shows the price and asks before paying, like the Safe."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -828,26 +828,29 @@ class PaymentTests(unittest.TestCase):
             context.start()
             self.addCleanup(context.stop)
 
-    def propose(self, *extra):
+    def propose(self, wallet, *extra):
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-            code = cli.main(["vote", "propose", "--endpoint", "u", "--burn", "--from", "w.json", *extra])
+            code = cli.main(["vote", "propose", "--endpoint", "u", "--burn", "--pay-from", str(wallet), *extra])
         return code, err.getvalue()
 
-    def argvs(self):
+    def calls(self):
         if not self.log.exists():
             return []
-        return [json.loads(line)["argv"][3:] for line in self.log.read_text().splitlines()]
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
 
     def test_one_engine_process_shows_the_price_asks_and_pays(self):
         # review 1, #21: the price confirmed is the price paid, so the engine asks in the process that pays
-        code, _ = self.propose()
+        wallet = self.tmp / "payer.json"
+        wallet.write_text(json.dumps({"name": "payer", "type": "ever_wallet", "address": "-1:" + "0" * 64, "secret": "00" * 32}))
+        wallet.chmod(0o600)
+        code, _ = self.propose(wallet)
         self.assertEqual(code, 0)
-        self.assertEqual(self.argvs(), [["--burn", "--from", "w.json"]])
-        self.log.unlink()
-        code, _ = self.propose("--yes")
+        code, _ = self.propose(wallet, "--yes")
         self.assertEqual(code, 0)
-        self.assertEqual(self.argvs(), [["--burn", "--from", "w.json", "--yes"]])
+        # the engine reads the file in place: by its path, through the pipe, never on the command line
+        self.assertEqual([(call["argv"][3:], call["net"]["payer"]) for call in self.calls()],
+                         [(["--burn"], str(wallet)), (["--burn", "--yes"], str(wallet))])
 
     def test_a_wallet_file_others_can_read_is_refused_before_anything_runs(self):
         # bd-j: a 644 payer file paid without a word, though the guide says it must be readable only by its owner
@@ -857,15 +860,12 @@ class PaymentTests(unittest.TestCase):
         for readable, private in ((wallet, key), (key, wallet)):
             readable.chmod(0o644)
             private.chmod(0o600)
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-                code = cli.main(["vote", "propose", "--endpoint", "u", "--burn", "--from", str(wallet), "--yes"])
+            code, err = self.propose(wallet, "--yes")
             self.assertEqual(code, 1)
-            self.assertIn(f"chmod 600 {readable}", err.getvalue())
-            self.assertEqual(self.argvs(), [], "the engine never ran")
+            self.assertIn(f"chmod 600 {readable}", err)
+            self.assertEqual(self.calls(), [], "the engine never ran")
         key.chmod(0o600)
-        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(cli.main(["vote", "propose", "--endpoint", "u", "--burn", "--from", str(wallet), "--yes"]), 0)
+        self.assertEqual(self.propose(wallet, "--yes")[0], 0)
 
 
 class KeyFileTests(unittest.TestCase):

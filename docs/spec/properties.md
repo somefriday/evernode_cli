@@ -795,11 +795,13 @@ The feature these rules belong to is in [voting.md](voting.md).
 **A payment is asked about first.**
 
 - **Rule.** Money for a proposal leaves a wallet only through `vote propose`, which shows the
-  price and asks before it pays unless `--yes` is given. `--pay-from-safe`, `--pay-from` and
-  `--from` are refused with every other vote command. A node's Safe pays only if it is in the
-  masterchain, under the node lock, with the election lock taken after the answer.
+  price and asks before it pays unless `--yes` is given. `--pay-from-safe` and `--pay-from` are
+  refused with every other vote command, and the engine's own `--from` with every command. A
+  wallet file pays only if neither it nor the key files it names can be read by other users. A
+  node's Safe pays only if it is in the masterchain, under the node lock, with the election lock
+  taken after the answer.
 - **Why.** A proposal's price is not returned.
-- **Enforced by.** `voting.handle_vote`, `voting.pay_and_propose`,
+- **Enforced by.** `voting.handle_vote`, `voting.pay_and_propose`, `voting.wallet_payer`,
   `voting.require_masterchain_safe`; in the engine, `propose` in `vote/src/campaign.rs`.
 - **Checked by.** `tests/test_voting.py`, `tests/test_vote_schedule.py`.
 

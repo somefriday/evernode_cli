@@ -12,7 +12,6 @@ ADDRESS_OPTIONS = (
     "--depool-address",
     "--owner-address",
     "--validator-address",
-    "--pay-from",
     "--address",
 )
 ADDRESS_VALUE = re.compile(r"^-[0-9]+:[0-9a-fA-F]{64}$")
@@ -692,9 +691,9 @@ def build_vote_option_parser():
     )
     payer.add_argument(
         "--pay-from",
-        metavar="ADDRESS",
-        help="propose: pay from this masterchain wallet; its seed phrase is asked "
-        "in the terminal",
+        metavar="FILE",
+        help="propose: pay from the masterchain wallet this file describes; with no "
+        "key in it, its seed phrase is asked in the terminal",
     )
     p.add_argument("--yes", action="store_true", help="Pay without asking")
     return p

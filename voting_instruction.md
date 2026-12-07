@@ -85,19 +85,20 @@ needs the price plus 3 tokens; the rest comes back.
 
 ```bash
 sudo evernode vote propose -n validator01 --pay-from-safe --burn      # the node's Safe: solo and nominator validators
-evernode vote propose --pay-from ADDRESS --burn                       # any masterchain wallet; asks for its seed phrase
-evernode vote propose --from payer.json --burn                        # a wallet file, below
+evernode vote propose --pay-from payer.json --burn                    # any masterchain wallet, by its file, below
 ```
 
-A DePool validator's Safe is in workchain 0 and cannot pay: use `--pay-from` or
-`--from`.
+A DePool validator's Safe is in workchain 0 and cannot pay: use `--pay-from FILE`.
 
 ### Wallet files
+
+A wallet file names the wallet's type, its address and its key; the fields are
+on the [propose page](docs/vote/propose.md). Keep it readable by you only.
 
 ```bash
 (umask 077; evernode vote mint-wallet --name payer > payer.json)   # a new wallet; keep the file private
 jq -r .address payer.json                                          # send the price plus 3 tokens here
-evernode vote propose --from payer.json --burn                     # the first payment deploys it
+evernode vote propose --pay-from payer.json --burn                 # the first payment deploys it
 ```
 
 A multisig takes a file like this, with its custodians' key files next to it.
@@ -113,11 +114,14 @@ custodians run the same command with their own keys.
 }
 ```
 
+Without `keys` or `secret`, `propose` asks for the wallet's seed phrase at a
+hidden prompt and never writes it.
+
 ## Upgrade the config contract or the elector
 
 ```bash
 evernode vote simulate --config-code @CODE.boc --force   # plays the whole vote offline first
-evernode vote propose --from payer.json --config-code @CODE.boc --force
+evernode vote propose --pay-from payer.json --config-code @CODE.boc --force
 sudo evernode vote join -n validator01 --proposal HASH
 ```
 
@@ -127,7 +131,7 @@ compiled in its tools image (Docker is needed):
 
 ```bash
 evernode vote simulate --elector-code bundled --force
-evernode vote propose --from payer.json --elector-code bundled --force
+evernode vote propose --pay-from payer.json --elector-code bundled --force
 ```
 
 It is TON's elector at TON commit `99143587` with Everscale's changes, listed at

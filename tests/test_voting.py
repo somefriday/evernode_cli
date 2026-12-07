@@ -126,13 +126,16 @@ class VoteGroupTests(unittest.TestCase):
         cases = [
             (["cast", "--endpoint", "u", "--keyring", "k", "--net", "n.json"], "--net:"),
             (["mint-wallet", "--name", "payer", "--secret", "00"], "never accepted"),
-            (["propose", "--endpoint", "u", "--burn", "--from", "w.json", "--lock", "/tmp/x"], "names the lock itself"),
+            (["propose", "--endpoint", "u", "--burn", "--pay-from-safe", "--lock", "/tmp/x"], "names the lock itself"),
             (["cast", "--endpoint", "u", "--proposal", PROPOSAL], "signs with validator keys"),
             # a script's unset variable does not mean mainnet
             (["cast", "--endpoint", "", "--keyring", "k", "--proposal", PROPOSAL], "--endpoint is empty"),
-            (["run", "--endpoint", "u", "--keyring", "k", "--burn", "--pay-from", ADDRESS], "pay only with propose"),
-            (["propose", "--endpoint", "u", "--burn", "--pay-from-safe", "--from", "w.json"], "one wallet"),
+            (["run", "--endpoint", "u", "--keyring", "k", "--burn", "--pay-from", "w.json"], "pay only with propose"),
+            # the engine's own --from would pass a wallet file evernode never checked
+            (["propose", "--endpoint", "u", "--burn", "--from", "w.json"], "--from: pay with --pay-from FILE"),
+            (["propose", "--endpoint", "u", "--burn"], "name the wallet, --pay-from-safe with -n NAME or --pay-from FILE"),
             (["propose", "--endpoint", "u", "--burn", "--pay-from-safe"], "name the node with -n"),
+            (["propose", "--endpoint", "u", "--burn", "--pay-from", str(self.tmp / "none.json")], "No such file"),
             (["status", "-n", "validator01", "--endpoint", "u"], "sudo"),
             # D4: managed nodes vote through join
             (["cast", "-n", "validator01", "--endpoint", "u", "--proposal", PROPOSAL],
@@ -142,7 +145,7 @@ class VoteGroupTests(unittest.TestCase):
             (["burn", "-n", "validator01", "--endpoint", "u"], "propose the change first"),
             (["run", "--all", "--endpoint", "u", "--burn"], "then sudo evernode vote join --all"),
             # D10: every payment goes through propose, which asks first
-            (["run", "--endpoint", "u", "--keyring", "k", "--burn", "--from", "w.json"], "pay only with propose"),
+            (["run", "--endpoint", "u", "--keyring", "k", "--burn", "--pay-from-safe"], "pay only with propose"),
         ]
         for argv, message in cases:
             with self.subTest(argv=argv):
@@ -251,7 +254,7 @@ class VoteGroupTests(unittest.TestCase):
             (["check-elector", "--all", "--proposal", PROPOSAL], "reads one node"),
             (["check-elector", "-n", "validator01", "--endpoint", "u", "--proposal", PROPOSAL], "not both"),
             (["check-elector", "-n", "validator01", "--proposal", PROPOSAL], "sudo evernode vote check-elector"),
-            (["check-elector", "--pay-from", ADDRESS, "--proposal", PROPOSAL], "pay only with propose"),
+            (["check-elector", "--pay-from", "w.json", "--proposal", PROPOSAL], "pay only with propose"),
         ]
         for argv, message in cases:
             with self.subTest(argv=argv):
@@ -395,36 +398,63 @@ class VoteGroupTests(unittest.TestCase):
         ):
             code, err = self.vote("propose", "-n", "validator01", "--pay-from-safe", "--burn", "--endpoint", "u", euid=0)
         self.assertEqual(code, 1)
-        self.assertIn("workchain 0", err)
-        with (
-            patch.dict(os.environ, {"FAKE_ENGINE_EXIT": "1"}),
-            patch("evernode.voting.sys.stdin") as stdin,
-            patch("evernode.voting.getpass.getpass", return_value=PHRASE),
-        ):
-            stdin.isatty.return_value = True
-            code, _ = self.vote("propose", "--pay-from", ADDRESS, "--burn", "--endpoint", "u")
+        self.assertIn("workchain 0, and the config contract takes payment only from the masterchain: "
+                      "pay with --pay-from FILE", err)
+        with patch.dict(os.environ, {"FAKE_ENGINE_EXIT": "1"}):
+            code, _ = self.vote("propose", "--pay-from", str(self.wallet(secret="00" * 32)), "--burn", "--endpoint", "u")
         self.assertEqual(code, 1)
         self.assertEqual(len(self.calls()), 1)
 
+    def wallet(self, name="payer.json", text=None, **key):
+        """A private wallet file, as the propose page describes it, with KEY's fields."""
+        path = self.tmp / name
+        path.write_text(text if text is not None else json.dumps({"name": "payer", "type": "multisig", "address": ADDRESS, **key}))
+        path.chmod(0o600)
+        return path
+
+    def test_a_wallet_file_that_holds_its_key_goes_to_the_engine_by_its_path(self):
+        for key in ({"secret": "00" * 32}, {"keys": ["c1.keys.json"]}, {"phrases": [PHRASE]}):
+            with self.subTest(key=list(key)):
+                (self.tmp / "c1.keys.json").write_text("{}")
+                (self.tmp / "c1.keys.json").chmod(0o600)
+                wallet = self.wallet(**key)
+                with patch("evernode.voting.getpass.getpass") as ask:
+                    code, _ = self.vote("propose", "--pay-from", str(wallet), "--burn", "--endpoint", "u")
+                self.assertEqual(code, 0)
+                ask.assert_not_called()
+                self.assertEqual(self.calls()[-1]["net"]["payer"], str(wallet))
+                self.assertNotIn(str(wallet), self.calls()[-1]["argv"])
+
+    def test_a_file_that_is_no_wallet_file_is_refused_before_the_engine_runs(self):
+        for text in ("not json", "[]", '"payer.json"'):
+            with self.subTest(text=text):
+                code, err = self.vote("propose", "--pay-from", str(self.wallet(text=text)), "--burn", "--endpoint", "u")
+                self.assertEqual(code, 1)
+                self.assertIn("is not a wallet file", err)
+        self.assertEqual(self.calls(), [])
+
     def test_a_seed_phrase_is_asked_in_a_terminal_and_only_piped(self):
+        wallet = self.wallet()
         with (
             patch("evernode.voting.sys.stdin") as stdin,
             patch("evernode.voting.getpass.getpass", return_value=PHRASE) as ask,
         ):
             stdin.isatty.return_value = True
-            # the address follows the option after a space, as a solo Safe's does
-            code, _ = self.vote("propose", "--pay-from", ADDRESS, "--burn", "--endpoint", "u")
+            code, _ = self.vote("propose", "--pay-from", str(wallet), "--burn", "--endpoint", "u")
             stdin.isatty.return_value = False
-            refused, err = self.vote("propose", "--pay-from", ADDRESS, "--burn", "--endpoint", "u")
+            refused, err = self.vote("propose", "--pay-from", str(wallet), "--burn", "--endpoint", "u")
         self.assertEqual(code, 0)
-        ask.assert_called_once_with(f"Seed phrase of {ADDRESS}: ")
+        ask.assert_called_once_with("Seed phrase of payer: ")
         # the engine shows the price and asks before it pays, in the run that holds the phrase
         [paid] = self.calls()
         self.assertNotIn("--yes", paid["argv"])
-        self.assertEqual(paid["net"]["payer"], {"name": ADDRESS, "address": ADDRESS, "phrases": [PHRASE]})
+        self.assertEqual(paid["net"]["payer"],
+                         {"name": "payer", "type": "multisig", "address": ADDRESS, "phrases": [PHRASE]})
         self.assertFalse(any("abandon" in " ".join(call["argv"]) for call in self.calls()))
+        # the file is only read: the phrase is never written to it
+        self.assertNotIn("abandon", wallet.read_text())
         self.assertEqual(refused, 1)
-        self.assertIn("in a terminal", err)
+        self.assertIn("holds no key, so its seed phrase is asked in a terminal", err)
 
     def test_the_engine_answers_for_itself(self):
         with patch.dict(os.environ, {"FAKE_ENGINE_EXIT": "3"}):

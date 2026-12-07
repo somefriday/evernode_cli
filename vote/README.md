@@ -203,18 +203,22 @@ Wallet files:
 {"name": "payer", "type": "ever_wallet", "address": "-1:…", "public": "…", "secret": "…"}
 {"name": "validator01", "type": "multisig", "address": "-1:…",
  "keys": ["/var/lib/ever-validator/nodes/validator01/keys/validator01_1.keys.json"]}
-{"name": "surf", "address": "-1:…", "phrases": ["word1 … word12"]}
+{"name": "surf", "type": "multisig", "address": "-1:…", "phrases": ["word1 … word12"]}
 ```
 
-- `ever_wallet`: one key. `mint-wallet --name payer` makes a new one; send its address some EVER, and its
-  first message deploys it.
+- `type` is required: which wallet it is is never guessed.
+- `ever_wallet`: one key, and the address must be the EverWallet of that key, which is checked when the
+  wallet is opened. `mint-wallet --name payer` makes a new one; send its address some EVER, and its first
+  message deploys it.
 - `multisig`: SafeMultisig, SetcodeMultisig or SurfMultisig (same transfer functions), with the custodian
-  keys held on this machine: key files `{"public", "secret"}`, as ever-cli and evernode write them.
+  keys held on this machine: key files `{"public", "secret"}`, as ever-cli and evernode write them. A
+  transfer signs only with keys among the account's custodians.
 - `phrases`: seed phrases, from which the keys are derived as ever-cli and ever-sdk do: BIP39 (English, 12
   to 24 words, checksum checked), BIP32 on secp256k1 along `m/44'/396'/0'/0/0`, and that private key as the
   ed25519 secret. Checked against ever-cli 0.44 (`wallet::tests`).
-- Without `type`, a wallet is the EverWallet of its key if the address is that wallet's, and a multisig
-  otherwise.
+- A key that does not fit the wallet ends the command at once, and nothing is sent: an `ever_wallet` whose
+  address is not its key's, an account that does not answer the multisig's getters, or keys none of which
+  is a custodian. Another try would fail the same way. Network errors are retried.
 
 ## GraphQL
 
@@ -310,7 +314,7 @@ a seed phrase or an endpoint's project key never shows in an argument or the eng
 the engine's errors never name the endpoint's URL. A joined
 proposal's endpoint is kept in the root-only vote store while the proposal is open, and dropped when it
 ends. `--endpoint` and `--yes` are evernode's own (`--yes` is passed on to a paying `propose`); every other
-option passes through unchanged; `--net` and `--secret` are refused.
+option passes through unchanged; `--net`, `--secret`, `--lock` and `--from` are refused.
 
 - **`-n NAME`, `--all`** (root): the node's key ring, `/var/lib/ever-validator/nodes/<node>/node_cfg/config.json`,
   read in place after evernode's checks (no symlink, root's, mode 0600). ever-node rewrites it at every
@@ -321,8 +325,10 @@ option passes through unchanged; `--net` and `--secret` are refused.
   the price, asks and pays, and passes the node's election lock as `--lock`: it is taken after the answer,
   so a question left open holds up no election run, and a run holding it means nothing is paid. A solo or nominator validator's Safe is
   in the masterchain and can pay; a DePool validator's is in workchain 0 and is refused.
-- **`--pay-from ADDRESS`** (`propose`): the wallet's seed phrase, typed at a hidden prompt first, goes into
-  the pipe as `phrases`; then `propose` shows the price and asks before it pays.
+- **`--pay-from FILE`** (`propose`): a wallet file, read in place; neither it nor its key files may be
+  readable by other users. A file that holds its key goes into the pipe as its path, and this binary reads it. A file
+  without one goes in as its content, with the seed phrase typed at a hidden prompt first as `phrases`;
+  then `propose` shows the price and asks before it pays.
 - **`--keyring FILE`, `--control FILE`**: plain mode, from any machine, without root.
 - **`join`, `leave`, `history`, `tick`** (`../evernode/vote_schedule.py`): evernode's store,
   `voting/proposals.json`, keeps every proposal joined on the host and every vote sent; cron's minute runs
@@ -347,6 +353,7 @@ option passes through unchanged; `--net` and `--secret` are refused.
 | a proposal voted on by hash (`join`, `cast --proposal`) | `propose`'s checks: a value ever-node cannot read as written, a weak key and a removal are refused; what `propose` needs `--force` or `--allow-usable-key` for is a WARNING |
 | payer balance | price + 2 EVER + fees |
 | payer and relay in the masterchain | the config ignores anything else; checked before the campaign starts |
+| the wallet's `type`, and its key against its account | an `ever_wallet` whose address is not its key's is refused when opened; a `multisig` signs only with custodians' keys. Either failure ends the command: no other try is made |
 
 ## Audit
 

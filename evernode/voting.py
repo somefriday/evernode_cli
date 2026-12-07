@@ -43,7 +43,7 @@ from .compilers import func
 
 ENGINE = "evernode-vote"
 # The engine release this module speaks to; vote/Cargo.toml has the same version.
-ENGINE_VERSION = "0.2.11"
+ENGINE_VERSION = "0.2.12"
 # host setup builds it from the vote/ sources this package carries.
 INSTALL = "sudo evernode host setup"
 # Commands that read neither the chain nor a key, and those that sign votes.
@@ -56,6 +56,7 @@ REFUSED_OPTIONS = {
     "--net": "evernode describes the network itself; run evernode-vote for a net file",
     "--secret": "secrets are never accepted as command arguments",
     "--lock": "evernode names the lock itself: the node's election lock, for --pay-from-safe",
+    "--from": "pay with --pay-from FILE, which evernode checks and passes to the engine",
 }
 # --elector-code bundled: the elector evernode ships, compiled from vendor/elector. No hash
 # is pinned for it: a validator may replace the source.
@@ -87,18 +88,18 @@ def handle_vote(args):
         return run_engine(find_engine(), args.command, ["--help"])
     if args.command in VOTING_COMMANDS and (options.name or options.all):
         raise process.OperationError(managed_vote_refusal(args.command, options, rest))
-    from_file = any(item == "--from" or item.startswith("--from=") for item in rest)
-    if (options.pay_from_safe or options.pay_from) and from_file:
-        raise process.OperationError(
-            "Pay from one wallet: --pay-from-safe, --pay-from or --from"
-        )
-    paying = options.pay_from_safe or options.pay_from or from_file
+    paying = options.pay_from_safe or options.pay_from
     if paying and args.command != "propose":
         raise process.OperationError(
-            "--pay-from-safe, --pay-from and --from pay only with propose, which shows the "
+            "--pay-from-safe and --pay-from pay only with propose, which shows the "
             "price and asks first. Then vote for the hash it prints: sudo evernode vote join "
             "on a server with managed nodes, or evernode vote cast --proposal HASH --watch "
             "with key files"
+        )
+    if args.command == "propose" and not paying and "--dry-run" not in rest:
+        raise process.OperationError(
+            "propose pays for the proposal: name the wallet, --pay-from-safe with -n NAME "
+            "or --pay-from FILE (--dry-run pays nothing)"
         )
     if options.pay_from_safe and not options.name:
         raise process.OperationError(
@@ -262,7 +263,7 @@ def managed_vote_refusal(command, options, rest):
         )
     return (
         f"Managed nodes vote through join: propose the change first (sudo evernode vote "
-        f"propose ... --pay-from-safe or --from FILE), then sudo evernode vote join {nodes} "
+        f"propose ... --pay-from-safe or --pay-from FILE), then sudo evernode vote join {nodes} "
         "--proposal HASH with the hash it prints"
     )
 
@@ -396,18 +397,8 @@ def pay_and_propose(engine, rest, net, store, options):
     """
     if "--dry-run" in rest:
         return run_engine(engine, "propose", rest, net)
-    if not (options.pay_from or options.pay_from_safe):
-        # --from FILE: the engine reads the wallet file itself
-        require_private_wallet(Path(wallet_file(rest)))
-        return paid_propose(engine, rest, net, options.yes, None)
     if options.pay_from:
-        if not sys.stdin.isatty():
-            raise process.OperationError(
-                "--pay-from asks for the wallet's seed phrase in a terminal; seed "
-                "phrases are never accepted as command arguments"
-            )
-        payer = {"name": options.pay_from, "address": options.pay_from}
-        return paid_propose(engine, rest, net, options.yes, payer, ask_phrase=True)
+        return paid_propose(engine, rest, net, options.yes, wallet_payer(Path(options.pay_from)))
     # A DePool validator's Safe can never pay: say so before waiting for any lock.
     require_masterchain_safe(store.load_node_config(options.name))
     with store.acquire_operation_lock(options.name):
@@ -417,21 +408,50 @@ def pay_and_propose(engine, rest, net, store, options):
         return paid_propose(engine, [*rest, "--lock", str(lock)], net, options.yes, safe)
 
 
-def paid_propose(engine, rest, net, yes, payer, *, ask_phrase=False):
+def paid_propose(engine, rest, net, yes, payer):
     """Run the engine's propose: it shows the change and its price, asks, and
     pays exactly what it showed, in one process (--yes: without asking).
 
-    Without `payer` the wallet is the --from file in `rest`.
+    `payer` is the description's payer: a wallet file's path, or a wallet's content.
     """
-    if ask_phrase:
-        phrase = getpass.getpass(f"Seed phrase of {payer['address']}: ")
-        payer = dict(payer, phrases=[phrase])
     if yes:
         rest = [*rest, "--yes"]
-    return run_engine(engine, "propose", rest, net if payer is None else dict(net, payer=payer))
+    return run_engine(engine, "propose", rest, dict(net, payer=payer))
 
 
-def wallet_file(rest, option="--from"):
+# The fields of a wallet file that hold its key: a secret, key files, or seed phrases (vote/README.md).
+WALLET_KEY_FIELDS = ("secret", "keys", "phrases")
+
+
+def wallet_payer(path):
+    """The engine's payer for --pay-from FILE, a wallet file (docs/vote/propose.md).
+
+    The file and the key files it names must be private. It is read in place, never
+    copied. A file that holds its key goes to the engine by its path, and the engine
+    reads it and checks it. A file without one goes as its content, with the seed
+    phrase typed now at a hidden prompt: through the pipe, never written.
+    """
+    try:
+        content = json.loads(path.read_text())
+    except OSError as exc:
+        raise process.OperationError(f"{path}: {exc.strerror}") from None
+    except ValueError:
+        content = None
+    if not isinstance(content, dict):
+        raise process.OperationError(f"{path} is not a wallet file: a JSON object, as on the propose page")
+    require_private_wallet(path)
+    if any(field in content for field in WALLET_KEY_FIELDS):
+        return str(path.absolute())
+    if not sys.stdin.isatty():
+        raise process.OperationError(
+            f"{path} holds no key, so its seed phrase is asked in a terminal; seed "
+            "phrases are never accepted as command arguments"
+        )
+    phrase = getpass.getpass(f"Seed phrase of {content.get('name') or path}: ")
+    return dict(content, phrases=[phrase])
+
+
+def wallet_file(rest, option):
     for i, item in enumerate(rest):
         if item.startswith(option + "="):
             return item.split("=", 1)[1]
@@ -510,8 +530,8 @@ def require_masterchain_safe(config):
     if workchain != -1:
         raise process.OperationError(
             f"{config['name']}'s Safe is in workchain {workchain}, and the config contract takes "
-            "payment only from the masterchain: pay with --pay-from ADDRESS or "
-            "--from FILE (evernode vote mint-wallet makes one)"
+            "payment only from the masterchain: pay with --pay-from FILE, a masterchain "
+            "wallet's file (evernode vote mint-wallet makes one)"
         )
 
 

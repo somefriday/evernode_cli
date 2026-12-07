@@ -31,7 +31,7 @@ use crate::graphql::{Executed, Graphql, Sent};
 use crate::node::{Net, Node};
 use crate::proposal::Plan;
 use crate::wallet::{NotExecuted, Transfer, Unresolved, Wallet};
-use crate::{EVER, ever, now, say, short, stamp};
+use crate::{EVER, Stop, ever, now, say, short, stamp};
 
 /// Value attached to a vote; the config returns what gas does not use.
 pub const VOTE_VALUE: u128 = 1_500_000_000;
@@ -243,14 +243,11 @@ fn pass(net: &Net, target: &Target, opts: &Options, relay: Option<&Wallet>, st: 
         if st.unexecuted >= PAYMENT_TRIES {
             return Ok(Step::Fail(anyhow::anyhow!("the payer's message expired without executing {} times; nothing was paid", st.unexecuted)));
         }
-        // a payer that cannot pay will not pay later either, nor keys that cannot sign for its account
+        // a payer that cannot be opened will not open later either
         let payer = match payer(net, opts.payer.as_deref()) {
             Ok(payer) => payer,
             Err(e) => return Ok(Step::Fail(e)),
         };
-        if let Err(e) = payer.can_sign(&cfg, chain.account(&payer.address)?.as_ref()) {
-            return Ok(Step::Fail(e));
-        }
         let r = Registration::new(&cfg, plan, opts.ttl)?;
         match propose(chain, &cfg, plan, &r, &payer, opts, &mut st.confirmed) {
             Ok(Transfer::Sent(message)) => st.paid = Some(Payment { message, price: r.price, value: r.value }),
@@ -275,7 +272,8 @@ fn pass(net: &Net, target: &Target, opts: &Options, relay: Option<&Wallet>, st: 
                 st.unexecuted += 1;
                 return Err(e);
             }
-            // the payer is short of funds, or the operator declined: another pass changes nothing
+            // the payer is short of funds, the operator declined, or the payer's key does not fit its account:
+            // another pass changes nothing
             Err(e) if e.downcast_ref::<Stop>().is_some() => return Ok(Step::Fail(e)),
             // a dry run that fails will fail again: stop; anything else is retried
             Err(e) => return if format!("{e:#}").starts_with("dry run") { Ok(Step::Fail(e)) } else { Err(e) },
@@ -353,6 +351,8 @@ fn pass(net: &Net, target: &Target, opts: &Options, relay: Option<&Wallet>, st: 
                         "the relay's multisig transaction {id} has {received} of {required} confirmations: a relay must send with the keys here alone; vote by external message"
                     )));
                 }
+                // the relay's key does not fit its account: every vote would fail the same way
+                Err(e) if e.downcast_ref::<Stop>().is_some() => return Ok(Step::Fail(e)),
                 // the contract refuses it in every try this round
                 Err(e) if opts.once && format!("{e:#}").starts_with("dry run") => return Ok(Step::Fail(e)),
                 Err(e) => eprintln!("{} {}: vote as #{idx} failed: {e:#} (sending it again)", stamp(), net.nodes[node].name),
@@ -616,19 +616,6 @@ impl Registration {
         Ok(())
     }
 }
-
-/// Nothing was paid, and another pass would not pay either: the payer holds too little, or the operator
-/// declined.
-#[derive(Debug)]
-struct Stop(String);
-
-impl std::fmt::Display for Stop {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Stop {}
 
 /// Whether a payer holding `balance` can send `value` (the price plus 2 EVER) and its fees: the price plus
 /// 3 EVER in all, as the docs and the error say.

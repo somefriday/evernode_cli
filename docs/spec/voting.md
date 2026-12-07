@@ -28,15 +28,15 @@ Code: `voting.handle_vote`, `voting.run_engine`.
 
 **Logic**
 
-1. Refuse the engine options evernode sets itself: `--net`, `--secret`, `--lock`
-   (`voting.REFUSED_OPTIONS`).
+1. Refuse the engine options evernode sets itself: `--net`, `--secret`, `--lock`, and `--from`,
+   whose wallet file evernode would not check (`voting.REFUSED_OPTIONS`).
 2. `burn-key` and `mint-wallet` read no chain and no key. Pass them to the engine as they are.
 3. `join`, `leave`, `history` and `tick` are evernode's own: see [The schedule](#the-schedule).
 4. For every other command take evernode's own options and leave the rest for the engine.
 5. Refuse `cast`, `run` and `burn` with `-n` or `--all`
    ([VOTE-1](properties.md#vote-1)).
-6. Refuse a paying option with any command but `propose`, and more than one paying option
-   ([VOTE-2](properties.md#vote-2)).
+6. Refuse a paying option with any command but `propose`, more than one paying option, and
+   `propose` with none, unless `--dry-run` ([VOTE-2](properties.md#vote-2)).
 7. `check-elector` goes on in [Check an elector](#check-an-elector).
 8. Write the *description*: the endpoint and the nodes that vote.
    - The endpoint is `--endpoint`, else mainnet's public one. An empty `--endpoint` is refused. A
@@ -116,25 +116,29 @@ Command: [`vote propose`](../vote/propose.md). Code: `voting.pay_and_propose`,
 
 **Requires**
 
-- One paying wallet, named in one of three ways.
+- One paying wallet: `--pay-from-safe` or `--pay-from FILE`.
 - For `--pay-from-safe`: a node named with `-n`, whose Safe is in the masterchain
   (`voting.require_masterchain_safe`). The config contract takes payment from nowhere else, so a
   Safe in workchain 0 is refused.
+- For `--pay-from FILE`: a wallet file in the format on the [propose page](../vote/propose.md).
+  It and the key files it names must not be readable by other users.
 
 **Logic**
 
 1. With `--dry-run`, run the engine's dry run and stop. Nothing is paid and no lock is taken.
 2. Describe the payer:
-   - `--from FILE`: the engine reads the wallet file itself. The file and the key files it names
-     must not be readable by other users.
-   - `--pay-from ADDRESS`: ask for the wallet's seed phrase at a hidden prompt and put it in the
-     description. A terminal is required.
+   - `--pay-from FILE` (`voting.wallet_payer`): read the file in place, never copied. A file
+     that holds its key (`secret`, `keys` or `phrases`) goes into the description by its path,
+     and the engine reads it. A file without one goes in as its content, with the seed phrase
+     asked at a hidden prompt; a terminal is required. The phrase is never written.
    - `--pay-from-safe`: take the node lock. Put the Safe's address and every custodian's key
      file in the description. Pass the node's election lock to the engine as `--lock`.
-3. The engine shows the change and its price and asks. `--yes` skips the question.
-4. After the answer the engine takes the election lock
+3. The engine opens the wallet as the type the file names, and refuses a key that does not fit
+   it ([vote/README.md](../../vote/README.md#the-net-file)).
+4. The engine shows the change and its price and asks. `--yes` skips the question.
+5. After the answer the engine takes the election lock
    ([LOCK-3](properties.md#lock-3)). If a run or a command holds it, nothing is paid.
-5. The engine pays the price it showed, once, and follows the payment to the config's answer.
+6. The engine pays the price it showed, once, and follows the payment to the config's answer.
 
 **Result**
 

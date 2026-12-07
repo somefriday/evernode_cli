@@ -370,6 +370,19 @@ pub struct KeyFile {
     pub secret: HashBytes,
 }
 
+/// An error another try would not change, so the command ends at once: the payer holds too little, the
+/// operator declined, a lock is held, or a wallet's key does not fit its account. Nothing was paid or sent.
+#[derive(Debug)]
+pub struct Stop(pub String);
+
+impl std::fmt::Display for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Stop {}
+
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::BurnKey { label } => {

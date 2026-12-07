@@ -97,8 +97,8 @@ sudo evernode vote history                                             # every p
 
 `--pay-from-safe` pays from a solo or nominator node's Safe. A DePool node's Safe
 is in the node's workchain, 0 by default, and the config contract takes payment
-only from the masterchain: pay with `--from FILE` or `--pay-from ADDRESS` instead
-([Paying](voting_instruction.md#paying)).
+only from the masterchain: pay with `--pay-from FILE`, a masterchain wallet's
+file, instead ([Paying](voting_instruction.md#paying)).
 
 Guide: [voting_instruction.md](voting_instruction.md); engine:
 [vote/README.md](vote/README.md).

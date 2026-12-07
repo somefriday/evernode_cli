@@ -3,7 +3,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use ed25519_dalek::SigningKey;
 use tycho_types::abi::{AbiHeaderType, AbiType, AbiValue, AbiVersion, Function};
 use tycho_types::models::{
@@ -117,12 +117,8 @@ pub(super) fn transfer(wallet: &Wallet, chain: &Graphql, cfg: &ConfigAccount, de
     let account = chain.account(&wallet.address)?.with_context(|| format!("{}: no such account; send it some EVER first", wallet.name))?;
     let init = match account.parse::<OptionalAccount>()?.0.map(|a| a.state) {
         Some(AccountState::Active(_)) => None,
-        // funded but never used: its first message deploys it
-        Some(AccountState::Uninit) => {
-            let public = HashBytes(key.verifying_key().to_bytes());
-            ensure!(address(&public)? == wallet.address, "{}: not the EverWallet address of its key", wallet.name);
-            Some(state_init(&public)?)
-        }
+        // funded but never used: its first message deploys it. Its address is its key's, checked when it was opened.
+        Some(AccountState::Uninit) => Some(state_init(&HashBytes(key.verifying_key().to_bytes()))?),
         _ => bail!("{}: the account is frozen or gone", wallet.name),
     };
     let message = send_transaction(key, &wallet.address, dest, value, payload, init)?;

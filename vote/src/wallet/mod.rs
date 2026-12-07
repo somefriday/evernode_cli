@@ -34,8 +34,7 @@ pub enum Kind {
 
 /// A wallet file: the migration tooling's layout (`name, type, address, public, secret`), or, for several
 /// keys, `keys`: key files (`{"public", "secret"}`, as ever-cli and evernode write them), relative to it,
-/// and `phrases`: seed phrases. Without `type`, it is the EverWallet of its key if the address is that
-/// wallet's, and a multisig otherwise.
+/// and `phrases`: seed phrases. `type` is required: which wallet it is is never guessed.
 #[derive(Deserialize)]
 pub struct File {
     name: String,
@@ -51,11 +50,20 @@ pub struct File {
 }
 
 /// A wallet in the net file: the path of a wallet file, or the file's content in its place.
-#[derive(Deserialize)]
-#[serde(untagged)]
 pub enum Source {
     Path(PathBuf),
     Inline(File),
+}
+
+impl<'de> Deserialize<'de> for Source {
+    /// A string is a path; anything else is a wallet file's content, and its own error says what is wrong with
+    /// it (a missing or unknown `type`, say), where an untagged enum would only say that nothing matched.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(path) => Ok(Source::Path(path.into())),
+            content => serde_json::from_value(content).map(Source::Inline).map_err(serde::de::Error::custom),
+        }
+    }
 }
 
 impl Source {
@@ -107,7 +115,11 @@ impl Wallet {
         }
     }
 
+    /// The wallet a file describes, as the type it names. An EverWallet must be the wallet of its key: a key that
+    /// is not, or an address that is another kind of wallet, is refused here, before anything is asked or paid.
+    /// A multisig's keys are checked against its custodians in the transfer.
     fn from_file(file: &File, dir: &Path) -> Result<Self> {
+        let kind = file.kind.with_context(|| format!("{}: no type: name the wallet's type, ever_wallet or multisig", file.name))?;
         let mut keys = Vec::new();
         if let Some(secret) = file.secret {
             let key = SigningKey::from_bytes(secret.as_array());
@@ -126,27 +138,20 @@ impl Wallet {
             keys.push(key_from_phrase(phrase).with_context(|| format!("{}: seed phrase {}", file.name, i + 1))?);
         }
         ensure!(!keys.is_empty(), "{}: no key (secret, keys: key files, or phrases)", file.name);
-        let kind = match file.kind {
-            Some(kind) => kind,
-            None if keys.len() == 1 && ever_wallet::address(&HashBytes(keys[0].verifying_key().to_bytes()))? == file.address => Kind::EverWallet,
-            None => Kind::Multisig,
-        };
-        ensure!(kind == Kind::Multisig || keys.len() == 1, "{}: an EverWallet has one key", file.name);
+        if kind == Kind::EverWallet {
+            ensure!(keys.len() == 1, "{}: an EverWallet has one key", file.name);
+            ensure!(
+                ever_wallet::address(&HashBytes(keys[0].verifying_key().to_bytes()))? == file.address,
+                "{}: {} is not the EverWallet of this key: is the key or seed phrase this wallet's, and is it an EverWallet?",
+                file.name,
+                file.address
+            );
+        }
         Ok(Self { name: file.name.clone(), kind, address: file.address.clone(), keys })
     }
 
     pub fn key(&self) -> &SigningKey {
         &self.keys[0]
-    }
-
-    /// Refuses a wallet whose keys cannot sign for `account`, its account as read now. An EverWallet's key was
-    /// checked against its address when the wallet was opened; a multisig needs one of these keys among its
-    /// custodians. A wallet with no account yet passes: the balance check says what it lacks.
-    pub fn can_sign(&self, cfg: &ConfigAccount, account: Option<&Cell>) -> Result<()> {
-        match (self.kind, account) {
-            (Kind::Multisig, Some(account)) => multisig::can_sign(self, cfg, account),
-            _ => Ok(()),
-        }
     }
 
     /// Sends `value` with `payload` to `dest` (bounceable), as far as the keys here allow.
@@ -272,17 +277,33 @@ mod tests {
         }
     }
 
+    /// A wallet is opened as the type its file names, and nothing is guessed. An EverWallet must be the wallet of
+    /// its key: another key, or the address of another kind of wallet, is refused when the file is opened.
     #[test]
-    fn an_inline_wallet_without_type_is_told_apart_by_its_address() {
+    fn a_wallet_is_opened_as_the_type_it_names() {
         let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
         let public = HashBytes(key_from_phrase(phrase).unwrap().verifying_key().to_bytes());
-        let inline = |address: String| -> Source {
-            serde_json::from_value(serde_json::json!({"name": "payer", "address": address, "phrases": [phrase]})).unwrap()
+        let everwallet = ever_wallet::address(&public).unwrap().to_string();
+        let other = format!("-1:{}", "7".repeat(64));
+        let inline = |kind: Option<&str>, address: &str| -> serde_json::Result<Source> {
+            let mut file = serde_json::json!({"name": "payer", "address": address, "phrases": [phrase]});
+            if let Some(kind) = kind {
+                file["type"] = kind.into();
+            }
+            serde_json::from_value(file)
         };
-        let everwallet = Wallet::open(&inline(ever_wallet::address(&public).unwrap().to_string())).unwrap();
-        assert_eq!(everwallet.kind, Kind::EverWallet);
-        let safe = Wallet::open(&inline(format!("-1:{}", "7".repeat(64)))).unwrap();
-        assert_eq!(safe.kind, Kind::Multisig);
+        assert_eq!(Wallet::open(&inline(Some("ever_wallet"), &everwallet).unwrap()).unwrap().kind, Kind::EverWallet);
+        assert_eq!(Wallet::open(&inline(Some("multisig"), &other).unwrap()).unwrap().kind, Kind::Multisig);
+        for (kind, address, refused) in [
+            (None, &everwallet, "payer: no type: name the wallet's type, ever_wallet or multisig"),
+            (Some("ever_wallet"), &other, &format!("payer: {other} is not the EverWallet of this key")),
+        ] {
+            let error = format!("{:#}", Wallet::open(&inline(kind, address).unwrap()).err().expect("refused"));
+            assert!(error.contains(refused), "{error}");
+        }
+        // an unknown type is named in the error, inline as in a file
+        let error = inline(Some("surf"), &other).err().expect("refused").to_string();
+        assert!(error.contains("unknown variant `surf`, expected `ever_wallet` or `multisig`"), "{error}");
         // a path is a wallet file, made relative to the net file
         let mut path: Source = serde_json::from_value(serde_json::json!("wallets/payer.json")).unwrap();
         path.resolve(Path::new("/run"));
