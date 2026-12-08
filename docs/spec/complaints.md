@@ -143,7 +143,8 @@ It shows how unlikely the count is for a working validator. It is advice and dec
 - `expected` is its share times all blocks made in the interval; `made` is its own.
 - `made` at 90% of `expected` or more: none.
 - Below that, `chance` is the probability that a validator expected to make 90% of its share
-  makes `made` blocks or fewer. Under 0.001%: severe. Under 0.5%: moderate. Otherwise: none.
+  makes `made` blocks or fewer. Under 0.001%: severe. Under 0.5%: moderate. Otherwise: none. It is
+  shown in percent, under 0.1% as a power of ten, and under 1e-300 as `under 1e-300`.
 
 ```text
 y = 0.9 × expected

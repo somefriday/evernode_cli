@@ -40,7 +40,7 @@ class BuildWithEngineSources(build_py):
 
 setup(
     name="evernode-manager",
-    version="0.6.65",
+    version="0.6.66",
     description="Build and manage Everscale validator node containers",
     python_requires=">=3.9",
     packages=find_packages(include=["evernode", "evernode.*"]),

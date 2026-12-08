@@ -94,13 +94,15 @@ pub fn create_prob(x: u32, y: f64) -> f64 {
         return 0.5;
     }
     if x <= 20 {
-        let mut term = (-y).exp();
-        let mut sum = term;
-        for n in 1..=x {
-            term = term * y / n as f64;
+        // from the largest term, the last as x < y, through its logarithm: over a long interval e^(−y) alone is
+        // below the smallest float while the sum is not
+        let ln_last = -y + (1..=x).map(|n| (y / n as f64).ln()).sum::<f64>();
+        let (mut term, mut sum) = (1.0, 1.0);
+        for n in (1..=x).rev() {
+            term *= n as f64 / y;
             sum += term;
         }
-        return sum;
+        return ln_last.exp() * sum;
     }
     // TON's (1 + erf(z)) / 2, for z < 0
     erfc((y - x as f64) / (2.0 * y).sqrt()) / 2.0
@@ -113,8 +115,9 @@ pub fn shard_create_prob(x: u32, y: f64, chunk: f64) -> f64 {
         return 0.5;
     }
     let chunks = y / chunk;
+    // the lite-client gives 0 past 100 chunks; the estimate is the same, and the number shown is the formula's
     if x == 0 {
-        return if chunks > 100.0 { 0.0 } else { (-chunks).exp() };
+        return (-chunks).exp();
     }
     erfc((y - x as f64) / (2.0 * y * chunk).sqrt()) / 2.0
 }
@@ -197,6 +200,16 @@ mod tests {
             let got = shard_create_prob(x, y, chunk);
             assert!(close(got, expected, 2e-7), "shard_create_prob({x}, {y}, {chunk}) = {got}");
         }
+    }
+
+    #[test]
+    fn a_tiny_chance_is_zero_only_below_the_smallest_float() {
+        // 20 blocks of 746 expected: e^(−746) is below the smallest float, the sum is about 1.25e-285
+        let p = create_prob(20, 746.0);
+        assert!(p > 1.2e-285 && p < 1.3e-285, "{p}");
+        assert_eq!(create_prob(0, 800.0), 0.0);
+        // no blocks over 150 chunks: e^(−150), not 0
+        assert!(close(shard_create_prob(0, 150.0 * 47.6, 47.6), (-150.0f64).exp(), 1e-12));
     }
 
     /// Every way to draw `k` of `weights` in order, by weight among those left: each one's chance to be drawn.

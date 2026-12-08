@@ -530,9 +530,15 @@ impl Count {
     }
 }
 
-/// A probability as a percentage, or in scientific notation when tiny.
+/// A probability as a percentage, in scientific notation when tiny, or `under 1e-300` when too small to show.
 fn chance(p: f64) -> String {
-    if p >= 0.001 { format!("{:.2}%", p * 100.0) } else { format!("{p:.1e}") }
+    if p >= 0.001 {
+        format!("{:.2}%", p * 100.0)
+    } else if p < 1e-300 {
+        "under 1e-300".into()
+    } else {
+        format!("{p:.1e}")
+    }
 }
 
 /// Nanotokens as tokens to a tenth, with thousands separators: `1,930.5`.
@@ -621,5 +627,6 @@ mod tests {
         let count = Count { evidence: evidence(), judged };
         assert_eq!(count.estimate(), Estimate::Severe);
         assert!(count.words().starts_with("severe: it made 0% of its share of the masterchain's blocks."), "{}", count.words());
+        assert_eq!((chance(0.0123), chance(1.24e-285), chance(0.0)), ("1.23%".into(), "1.2e-285".into(), "under 1e-300".into()));
     }
 }
