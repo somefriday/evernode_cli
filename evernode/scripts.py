@@ -376,7 +376,7 @@ set +u
 source ./env.sh
 source ./functions.shinc
 read -r elector_addr elector_type <<< "$(Get_Current_Elector_Type)"
-if [[ $elector_type != fift && $elector_type != solidity ]];then
+if [[ $elector_type != fift ]];then
     echoerr "###-ERROR: unknown elector type ${elector_type}"
     exit 1
 fi
@@ -726,7 +726,7 @@ source ./functions.shinc
 
 # The elections whose stakes the elector still holds, each with the time it unfreezes them. The
 # elector sets that time itself, when it sees the set retire, so only its own list says when a
-# stake is free. A FunC elector lists them in pairs; the Solidity one in its state's map.
+# stake is free. The elector lists them in pairs.
 ELECTOR_PAST_ELECTIONS = KIT_PRELUDE + r"""
 result=$(Get_Current_Elector_Type) || { echoerr "###-ERROR: could not read the elector."; exit 1; }
 read -r elector type <<< "$result"
@@ -738,11 +738,6 @@ case $type in
         past=$(grep "Result:" <<< "$answer" | sed 's/^Result: //' | jq -c '
             def pairs: if . == null then empty else .[0], (.[1] | pairs) end;
             [.[0] | pairs | {id: .[0], unfreeze_at: .[1]}]')
-        ;;
-    solidity)
-        answer=$($CALL_CLI -j run --boc "$boc" get '{}' --abi "${INPL_Elector_ABI}" 2>&1) \
-            || { echoerr "###-ERROR: the elector did not list its past elections."; exit 1; }
-        past=$(jq -c '[.past_elections | to_entries[] | {id: .key, unfreeze_at: .value.unfreeze_at}]' <<< "$answer")
         ;;
     *)
         echoerr "###-ERROR: unknown elector type ${type}"
@@ -793,8 +788,7 @@ def read_open_bid(store, config, adnl, timeout=300):
     The elector lists a bid under the key's ADNL address, in the same search
     the election run uses to see whether it has already bid. Returns the
     status (found, absent, closed or unreadable) and, when found, the stake as
-    the elector reports it: hex from the FunC elector, decimal from the
-    Solidity one.
+    the elector reports it, in hex.
     """
     scripts_dir = _import_verification_context(store, config)
     environment = os.environ.copy()

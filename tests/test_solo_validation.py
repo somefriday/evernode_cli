@@ -790,27 +790,51 @@ def kit_function(file, name):
     return text[start: text.index("\n}\n", start) + 3]
 
 
+@unittest.skipUnless(shutil.which("bash"), "Requires bash")
+class ElectorTypeTests(unittest.TestCase):
+    """Everscale runs TON's FunC elector only: the scripts read it when its get-method answers, and stop
+    when it does not."""
+
+    def check(self, getter_answers):
+        program = (
+            "log_error_stack() { echo \"$@\" >&2; }\n"
+            "Get_Elector_Address() { echo '-1:3333'; }\n"
+            "Get_SC_current_state() { echo 'written StateInit of account'; }\n"
+            f"cli() {{ [[ $1 == runget ]] && return {0 if getter_answers else 1}; return 9; }}\n"
+            "CALL_CLI=cli INPL_ELECTIONS_WORK_DIR=/tmp KEEP_TMP_DIR=true\n"
+            + kit_function("functions.shinc", "Get_Current_Elector_Type")
+            + "Get_Current_Elector_Type\n"
+        )
+        return subprocess.run(["bash", "-c", program], capture_output=True, text=True, timeout=30)
+
+    def test_an_elector_that_answers_is_read_as_the_func_elector(self):
+        result = self.check(True)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "-1:3333 fift"))
+
+    def test_an_elector_that_does_not_answer_stops_the_run(self):
+        result = self.check(False)
+        self.assertEqual((result.returncode, result.stdout.strip()), (2, ""))
+        self.assertIn("does not answer", result.stderr)
+
+
 @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "Requires bash and jq")
 class ElectorOwesTests(unittest.TestCase):
-    """What the elector owes an account, read with compute_returned_stake from
-    either elector: the amount a recovery asks for, and the record that says
-    it was paid."""
+    """What the elector owes an account, read with compute_returned_stake: the
+    amount a recovery asks for, and the record that says it was paid."""
 
     def owes(self, elector, answer):
         program = (
             f"Get_Current_Elector_Type() {{ {elector}; }}\n"
             f"cli() {{ printf '%s\\n' '{answer}'; }}\n"
-            "CALL_CLI=cli INPL_ELECTIONS_WORK_DIR=/tmp INPL_Elector_ABI=elector.abi.json\n"
+            "CALL_CLI=cli INPL_ELECTIONS_WORK_DIR=/tmp\n"
             + kit_function("functions.shinc", "Elector_Owes")
             + f"Elector_Owes -1:{'a' * 64}\n"
         )
         return subprocess.run(["bash", "-c", program], capture_output=True, text=True, timeout=30)
 
-    def test_each_elector_answer_is_read(self):
+    def test_the_elector_answer_is_read(self):
         fift = self.owes("echo '-1:3333 fift'", 'Result: ["110109108665029"]')
         self.assertEqual((fift.returncode, fift.stdout.strip()), (0, "110109108665029"))
-        solidity = self.owes("echo '-1:3333 solidity'", '{"value0": "7000"}')
-        self.assertEqual((solidity.returncode, solidity.stdout.strip()), (0, "7000"))
 
     def test_owing_nothing_is_zero(self):
         result = self.owes("echo '-1:3333 fift'", 'Result: ["0"]')
@@ -819,7 +843,7 @@ class ElectorOwesTests(unittest.TestCase):
     def test_an_answer_that_cannot_be_read_is_a_failure_not_zero(self):
         """Taken as zero, it would tell a recovery that the elector had paid."""
         for elector, answer in (("echo '-1:3333 fift'", "Error: no state"),
-                                ("echo '-1:3333 solidity'", "{}"),
+                                ("echo '-1:3333 solidity'", 'Result: ["7000"]'),
                                 ("return 1", 'Result: ["0"]')):
             with self.subTest(elector=elector, answer=answer):
                 result = self.owes(elector, answer)

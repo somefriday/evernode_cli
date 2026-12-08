@@ -119,7 +119,7 @@ case "$NetName" in
         $CALL_CLI config --url "$NETWORK_TYPE" &>/dev/null || echoerr "###-ERROR(${FuncSelfScriptName} line $LINENO): Can't set url"
         [[ -z "$DAPP_Project_id" ]] || $CALL_CLI config --project_id "$DAPP_Project_id"   &>/dev/null || echoerr "###-ERROR(${FuncSelfScriptName} line $LINENO): Can't set project_id"
         [[ -z "$DAPP_access_key" ]] || $CALL_CLI config --access_key "$DAPP_access_key"   &>/dev/null || echoerr "###-ERROR(${FuncSelfScriptName} line $LINENO): Can't set access_key"
-        export ELECTOR_TYPE="${ELECTOR_TYPE:=fift}"                       # can be 'solidity' or 'fift'
+        export ELECTOR_TYPE="${ELECTOR_TYPE:=fift}"
         export GLOBAL_CONFIG_SRC="${CONFIGS_DIR}/mainnet/$NET_GLOBAL_CFG_FILE_NAME"
         ;;
     net | devnet)
@@ -129,7 +129,7 @@ case "$NetName" in
         $CALL_CLI config --url "$NETWORK_TYPE"  &>/dev/null || echoerr "###-ERROR(${FuncSelfScriptName} line $LINENO): Can't set url"
         [[ -z "$DAPP_Project_id" ]] || $CALL_CLI config --project_id "$DAPP_Project_id"   &>/dev/null || echoerr "###-ERROR(${FuncSelfScriptName} line $LINENO): Can't set project_id"
         [[ -z "$DAPP_access_key" ]] || $CALL_CLI config --access_key "$DAPP_access_key"   &>/dev/null || echoerr "###-ERROR(${FuncSelfScriptName} line $LINENO): Can't set access_key"
-        export ELECTOR_TYPE="${ELECTOR_TYPE:=fift}"                          # can be 'solidity' or 'fift'
+        export ELECTOR_TYPE="${ELECTOR_TYPE:=fift}"
         export GLOBAL_CONFIG_SRC="${CONFIGS_DIR}/devnet/$NET_GLOBAL_CFG_FILE_NAME"
         ;;
     *)
@@ -373,21 +373,13 @@ function Get_Current_Elector_Type() {
         log_error_stack "Cannot get Elector state!"
         return 1
     fi
-    local ELECTOR_TYPE="unknown"
-    FUNC_TC_OUT="$($CALL_CLI runget --boc "${INPL_ELECTIONS_WORK_DIR}/${elector_addr##*:}.boc" active_election_id 2>&1| grep 'unknown error'|cat)"
-    SOL_TC_OUT="$($CALL_CLI -j run --boc "${INPL_ELECTIONS_WORK_DIR}/${elector_addr##*:}.boc" active_election_id '{}' --abi "${INPL_Elector_ABI}" 2>&1|grep 'unknown error'|cat)"
-    
-    if [[ -n $FUNC_TC_OUT ]] && [[ -z $SOL_TC_OUT ]];then
-        export ELECTOR_TYPE="solidity"
-    elif [[ -z $FUNC_TC_OUT ]] && [[ -n $SOL_TC_OUT ]];then
-        export ELECTOR_TYPE="fift"
-    fi
-    if [[ "$ELECTOR_TYPE" == "unknown" ]];then
-        log_error_stack "Cannot determine Elector type!"
+    # Everscale runs TON's FunC elector, the type these scripts call fift: its get-method must answer.
+    if ! $CALL_CLI runget --boc "${INPL_ELECTIONS_WORK_DIR}/${elector_addr##*:}.boc" active_election_id &>/dev/null;then
+        log_error_stack "Cannot read the elector: its active_election_id get-method does not answer"
         return 2
     fi
     if ! $KEEP_TMP_DIR ;then rm -rf "${TMP_DIR}" &>/dev/null; fi
-    echo "$elector_addr $ELECTOR_TYPE"
+    echo "$elector_addr fift"
 }
 #=================================================;;
 # Get current elections ID
@@ -405,14 +397,6 @@ function Get_Current_Elections_ID() {
                 log_error_stack "Error getting elections ID for fift Elector"
                 echo "$elections_id"
                 return 2
-            fi
-            elections_id=$(jq -r '.value0' <<< "$elections_id")
-            ;;
-        "solidity")
-            if ! elections_id=$($CALL_CLI -j run --boc "${INPL_ELECTIONS_WORK_DIR}/${elector_addr##*:}.boc" active_election_id '{}' --abi "${INPL_Elector_ABI}");then
-                log_error_stack "Error getting elections ID for solidity Elector"
-                echo "$elections_id"
-                return 3
             fi
             elections_id=$(jq -r '.value0' <<< "$elections_id")
             ;;
@@ -792,59 +776,6 @@ function Get_Engine_ADNL() {
 #   "absent" - if not found
 #   "null" - if elections closed
 #   "stake time max_factor addr" - if found
-# Read the elector's `get` method with an interface description it actually
-# answers to, rather than trusting one to be right.
-#
-# No single description decodes every elector build (see
-# Elector-ever-node.PROVENANCE.md), and reading the wrong one is not a
-# cosmetic problem: it is what stopped validators bidding at all, because the
-# callers treated an unreadable answer as a fatal fault.
-#
-# The candidates are tried in order and the first that decodes *and agrees
-# with a second, independently decodable reading* wins. That second reading
-# matters: a description could parse the bytes into plausible nonsense, so the
-# election id inside the decoded structure is compared with the elector's own
-# active_election_id, whose single uint32 decodes under every build.
-#
-# This function deliberately exports nothing and caches nothing.
-#  - Nothing exported: every caller reaches it through a command
-#    substitution, so an assignment here could never be seen by the caller
-#    anyway. Returning the decoded answer is the only honest interface.
-#  - Nothing cached: the cost is one local run per candidate against a state
-#    file already on disk, while a cache would add an invalidation rule that
-#    goes stale exactly when an elector is upgraded - the moment it matters.
-#
-# Only `get` needs this. The other getters these scripts use
-# (active_election_id, compute_returned_stake) are a single integer each and
-# decode under every description, so they are left alone.
-#
-# Prints the decoded response on success. Returns 1 when nothing decoded it.
-function Resolve_Elector_ABI() {
-    local boc="$1"
-    local candidate decoded active elect_at
-    for candidate in ${Elector_ABI_CANDIDATES:-$INPL_Elector_ABI}; do
-        decoded=$($CALL_CLI -j run --boc "$boc" get '{}' --abi "$candidate" 2>/dev/null) || continue
-        # Only what this reading is for: whether an election is open and who
-        # is in it. Demanding more would reject a description that answers the
-        # question perfectly well but exposes a different set of fields.
-        jq -e 'type == "object" and (.election_open | type == "boolean")
-               and (.cur_elect.members | type == "object")' <<< "$decoded" >/dev/null 2>&1 || continue
-        # Cross-check against a reading that cannot be misinterpreted.
-        active=$($CALL_CLI -j run --boc "$boc" active_election_id '{}' \
-            --abi "$candidate" 2>/dev/null | jq -r '.value0 // empty' 2>/dev/null)
-        elect_at=$(jq -r '.cur_elect.elect_at // empty' <<< "$decoded")
-        if [[ $active =~ ^[0-9]+$ ]] && [[ $active -ne 0 ]] \
-           && [[ $elect_at =~ ^[0-9]+$ ]] && [[ $active -ne $elect_at ]];then
-            echoerr "###-WARNING: ${candidate##*/} decoded the elector but its election id ${elect_at} disagrees with active_election_id ${active}; ignoring it."
-            continue
-        fi
-        echoerr "---INFO: elector read with ${candidate##*/}"
-        printf "%s\n" "$decoded"
-        return 0
-    done
-    echoerr "###-WARNING: no bundled elector interface description decodes this elector, so its participant list cannot be read. Tried: ${Elector_ABI_CANDIDATES:-$INPL_Elector_ABI}. Validation continues without that confirmation; add the matching Elector abi beside them to restore it."
-    return 1
-}
 
 function Elector_ADNL_Search() {
     local ERR_WRONG_ADNL_LENGTH=1
@@ -852,7 +783,6 @@ function Elector_ADNL_Search() {
     local ERR_ELECTIONS_CLOSED=3
     local ERR_ADNL_ABSENT=4
     local ERR_UNKNOWN_ELECTOR_TYPE=5
-    local ERR_ELECTOR_UNREADABLE=6
     local Result="absent"
     local Elector_Parts_List=""
     local Elections_Open=""
@@ -894,33 +824,6 @@ function Elector_ADNL_Search() {
             local time=0
             local max_factor=$(echo "${found}" | awk '{print $2}')
             local addr="$(echo "${Elector_Parts_List}" | grep -B 1 "0x${ADNL}" | head -1|cut -d 'x' -f 2)"
-            Result="$stake $time $max_factor $addr"
-            ;;
-        solidity)
-            # Use a description this elector answers to, not whichever one
-            # env.sh happened to name.
-            if ! Elector_Parts_List=$(Resolve_Elector_ABI "${NET_ELECTOR_BOC}");then
-                echo "unreadable"
-                return $ERR_ELECTOR_UNREADABLE
-            fi
-            local Elections_Open=$(jq -r .election_open <<< "${Elector_Parts_List}")
-            case "$Elections_Open" in
-                false|0) echo "null"; return $ERR_ELECTIONS_CLOSED ;;
-                true|1) ;;
-                *) log_error_stack "Invalid elector election_open flag"; return $ERR_ELECTOR_TYPE ;;
-            esac
-            local ADNL_decimal
-            ADNL_decimal=$(hex2dec "$ADNL") || return $ERR_WRONG_ADNL_LENGTH
-            local found=$(jq --arg hex "$ADNL" --arg decimal "$ADNL_decimal" \
-                '.cur_elect.members[] | select(.adnl_addr == ("0x" + $hex) or .adnl_addr == $hex or .adnl_addr == $decimal)' <<< "${Elector_Parts_List}")
-            if [[ -z $found ]];then
-                echo "absent"
-                return $ERR_ADNL_ABSENT
-            fi
-            local      stake="$(jq -r .stake <<< "${found}")"
-            local       time="$(jq -r .time <<< "${found}")"
-            local max_factor="$(jq -r .max_factor <<< "${found}")"
-            local       addr="$(jq -r .addr <<< "${found}" |cut -d 'x' -f 2)"
             Result="$stake $time $max_factor $addr"
             ;;
         *)
@@ -1335,14 +1238,6 @@ function Elector_Owes() {
         fift)
             answer=$($CALL_CLI runget --boc "$boc" compute_returned_stake "0x${1##*:}" 2>&1) || return 1
             owed=$(grep "Result:" <<< "$answer" | awk -F'"' '{print $2}')
-            ;;
-        solidity)
-            # It takes the account as a number: a bare hex string is rejected,
-            # so the address keeps its 0x prefix.
-            answer=$($CALL_CLI -j run --boc "$boc" compute_returned_stake \
-                "$(jq -cn --arg account "0x${1##*:}" '{wallet_addr: $account}')" \
-                --abi "${INPL_Elector_ABI}" 2>&1) || return 1
-            owed=$(jq -r '.value0 // empty' <<< "$answer" 2>/dev/null)
             ;;
         *)
             return 1

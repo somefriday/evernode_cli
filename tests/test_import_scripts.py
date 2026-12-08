@@ -102,8 +102,6 @@ elif "getParameters" in args:
     print('{"requiredTxnConfirms": "1"}')
 elif "getDePoolInfo" in args:
     print(json.dumps({"validatorWallet": "0:" + "a" * 64}))
-elif "get" in args:
-    print(os.environ["TEST_ELECTOR_RESPONSE"])
 elif "runget" in args:
     print(os.environ.get("TEST_RUNGET_RESPONSE", ""))
 else:
@@ -296,7 +294,7 @@ else:
         rounds = {'rounds': {str(i): {'id': str(i), 'supposedElectedAt': '123'} for i in range(4)}}
         with (self.script_dir / 'functions.shinc').open('a') as output:
             output.write('\nGet_TimeDiff() { echo "0 0"; }\n'
-                         'Get_Current_Elector_Type() { echo "elector solidity"; }\n'
+                         'Get_Current_Elector_Type() { echo "elector fift"; }\n'
                          'Get_Current_Elections_ID() { echo 123; }\n'
                          'Get_Account_Info() { echo "Active 100000000000000 1"; }\n'
                          'Get_Account_Custodians_Info() { echo "3 2"; }\n'
@@ -325,28 +323,6 @@ else:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('Cannot decode', result.stderr)
 
-    @unittest.skipUnless(shutil.which('bc'), 'Requires bc')
-    def test_solidity_elector_booleans_and_full_precision_adnl(self):
-        adnl = 'a' * 64
-        member = {'adnl_addr': str(int(adnl, 16)), 'stake': '50000000000000',
-                  'time': '123', 'max_factor': '196608', 'addr': '1'}
-        cases = [
-            (True, {'key': member}, 0, '50000000000000 123 196608 1'),
-            (True, {}, 4, 'absent'),
-            (False, {}, 3, 'null'),
-        ]
-        program = ('source ./env.sh; source ./functions.shinc; '
-                   'Get_Current_Elector_Type() { echo "elector solidity"; }; '
-                   'Elector_ADNL_Search ' + adnl)
-        for opened, members, code, expected in cases:
-            with self.subTest(opened=opened, members=bool(members)):
-                response = json.dumps({'election_open': opened, 'cur_elect': {'members': members}})
-                result = subprocess.run(['bash', '-c', program], cwd=self.script_dir,
-                                        env=dict(os.environ, TEST_ELECTOR_RESPONSE=response),
-                                        capture_output=True, text=True, timeout=10)
-                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
-                self.assertEqual(result.stdout.strip(), expected)
-
     def test_a_participant_list_that_could_not_be_read_is_not_absent(self):
         """FunC elector: an empty read was taken for "absent", the saved request
         was sent again, and a solo or nominator stake was added a second time."""
@@ -359,23 +335,6 @@ else:
                                         env=dict(os.environ, TEST_RUNGET_RESPONSE=response),
                                         capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, code, result.stdout + result.stderr)
-
-    def test_an_elector_no_description_decodes_is_its_own_outcome(self):
-        """Unreadable is not the same as "wrong elector type", and not fatal.
-
-        Every bundled description failing used to be reported as a fatal
-        elector-type fault, which stopped the node bidding. It now has its own
-        code so the caller can bid anyway and say what it could not confirm.
-        """
-        program = ('source ./env.sh; source ./functions.shinc; '
-                   'Get_Current_Elector_Type() { echo "elector solidity"; }; '
-                   'Elector_ADNL_Search ' + 'a' * 64)
-        result = subprocess.run(['bash', '-c', program], cwd=self.script_dir,
-                                env=dict(os.environ, TEST_ELECTOR_RESPONSE='Failed to decode output messages'),
-                                capture_output=True, text=True, timeout=10)
-        self.assertEqual(result.returncode, 6, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.strip(), 'unreadable')
-        self.assertIn('no bundled elector interface description', result.stderr)
 
     def test_inherited_nounset_does_not_break_reference_scripts(self):
         with patch.dict(os.environ, SHELLOPTS="nounset"):

@@ -154,12 +154,6 @@ new_val_round_date="$(echo "$elections_id" | gawk '{print strftime("%Y-%m-%d %H:
 proxy_recover_amount
 
 ADNL_FOUND="$(Elector_ADNL_Search "$ADNL_KEY")"
-if [[ "$ADNL_FOUND" == "unreadable" ]];then
-    # This is a report, so say what could not be read rather than raising an
-    # alarm about a participant list nothing managed to look at.
-    echo "+++-WARNING(${SelfScriptName} line $LINENO): The elector's participant list cannot be read with any bundled interface description, so this node's registration cannot be confirmed here. The bid itself is reported by the election cycle."
-    exit 0
-fi
 if [[ "$ADNL_FOUND" == "absent" ]];then
     echo -e "${Tg_SOS_sign}###-ERROR(${SelfScriptName} line $LINENO): Can't find you in participant list in Elector. account: ${Depool_addr}"
     Send_msg_toTelBot "$VALIDATOR_NAME Server:" \

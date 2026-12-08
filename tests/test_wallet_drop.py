@@ -474,7 +474,7 @@ class ElectorPastElectionsTests(unittest.TestCase):
         cli_stub = folder / "cli"
         cli_stub.write_text(f"#!/bin/bash\ncat <<'ANSWER'\n{answer}\nANSWER\nexit {status}\n")
         cli_stub.chmod(0o700)
-        (folder / "env.sh").write_text(f"CALL_CLI={cli_stub}\nINPL_ELECTIONS_WORK_DIR=/tmp\nINPL_Elector_ABI=abi\n")
+        (folder / "env.sh").write_text(f"CALL_CLI={cli_stub}\nINPL_ELECTIONS_WORK_DIR=/tmp\n")
         (folder / "functions.shinc").write_text(
             "echoerr() { echo \"$@\" >&2; }\n"
             f"Get_Current_Elector_Type() {{ echo '-1:3333 {kind}'; }}\n"
@@ -488,10 +488,6 @@ class ElectorPastElectionsTests(unittest.TestCase):
         self.assertEqual(self.read("fift", answer), [
             {"id": 1796690467, "unfreeze_at": 1796692267}, {"id": 1796689267, "unfreeze_at": 1796691201}])
         self.assertEqual(self.read("fift", "Succeeded.\nResult: [null]"), [])
-
-    def test_a_solidity_electors_map(self):
-        answer = json.dumps({"past_elections": {"1796690467": {"unfreeze_at": "1796692267", "stake_held": "600"}}})
-        self.assertEqual(self.read("solidity", answer), [{"id": 1796690467, "unfreeze_at": 1796692267}])
 
     def test_an_elector_that_does_not_answer_is_refused(self):
         for kind, answer, status in (("fift", "Error: no state", 1), ("fift", "Succeeded.", 0), ("unknown", "", 0)):

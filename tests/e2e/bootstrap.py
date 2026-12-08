@@ -32,8 +32,6 @@ def apply_local_network_adaptations():
     value['remp'] = None  # Use the same native REMP defaults as the local network.
     value['sync_by_archives'] = False
     defaults.write_text(json.dumps(value, indent=2))
-    # The local network uses the Solidity elector in this ABI; main/devnet differ.
-    shutil.copyfile('/upstream/src/validator/Elector.abi.json', source / 'contracts/EverX/elector/Elector.abi.json')
 
 
 if not source.exists():

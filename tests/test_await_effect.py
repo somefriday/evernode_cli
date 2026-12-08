@@ -211,5 +211,44 @@ class AwaitEffectTests(unittest.TestCase):
             self.assertNotIn(sender, body, sender)
 
 
+
+@unittest.skipUnless(shutil.which("bash"), "Requires bash")
+class BalanceCeilingTests(unittest.TestCase):
+    """The mirror of the arriving-payment predicate, for money leaving."""
+
+    @classmethod
+    def setUpClass(cls):
+        text = MANAGED_OPS.read_text()
+        start = text.index("function Effect_Account_Balance_At_Most() {")
+        cls.function = text[start: text.index("\n}\n", start) + len("\n}\n")]
+
+    def check(self, *, balance, ceiling):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            info = "unreadable" if balance is None else f"Active {balance} 1"
+            program = f"""set +u
+function Get_Account_Info() {{ {'return 1' if balance is None else f'echo "{info}"'}; }}
+{self.function}
+Effect_Account_Balance_At_Most 0:acct {ceiling}; echo "rc=$?"
+"""
+            (directory / "case.sh").write_text(program)
+            return subprocess.run(
+                ["bash", str(directory / "case.sh")],
+                capture_output=True, text=True,
+                stdin=subprocess.DEVNULL, timeout=30,
+            ).stdout.strip()
+
+    def test_a_balance_at_or_below_the_ceiling_is_the_effect(self):
+        self.assertEqual(self.check(balance=100, ceiling=100), "rc=0")
+        self.assertEqual(self.check(balance=99, ceiling=100), "rc=0")
+
+    def test_a_balance_above_the_ceiling_is_not(self):
+        self.assertEqual(self.check(balance=101, ceiling=100), "rc=1")
+
+    def test_an_unreadable_account_is_not_reported_as_the_effect(self):
+        """Code 2 keeps Await_Effect waiting instead of calling it absent."""
+        self.assertEqual(self.check(balance=None, ceiling=100), "rc=2")
+
+
 if __name__ == "__main__":
     unittest.main()

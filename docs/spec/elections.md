@@ -220,9 +220,6 @@ Code: `take_part_in_elections.sh`.
    - the key ring is empty: the node never bid. Go on;
    - found: write `ID_elector-confirmed-bid.txt` and end with status 0;
    - not found: go on;
-   - the list cannot be decoded by any bundled interface description: if `ID_query.boc` exists,
-     the node has bid, so end with status 0; if not, go on and remember that the elector is
-     unreadable;
    - anything else, such as a read that failed or an election that closed: end with status 1.
 6. If `ID_bid-stopped.txt` exists, end with status 0 ([ELECT-4](properties.md#elect-4)).
 7. Read the Safe's pending transactions and append their counts to `transactions.log`. End with
@@ -263,18 +260,11 @@ Code: `take_part_in_elections.sh`.
     elector every 10 s whether it lists that address.
     - Listed: write `ID_elector-confirmed-bid.txt` and end with status 0.
     - Not listed: step 14.
-    - The elector was unreadable in step 5: step 15.
 14. **Not registered** ([ELECT-4](properties.md#elect-4)). Add a line to `ID_bid-attempts.txt`.
     At 3 lines write `ID_bid-stopped.txt`. A DePool validator whose DePool holds no stake in the
     round being elected gets `ID_bid-stopped.txt` at once: no retry can change that. A nominator
     validator's message reports the contract's balance, which shows whether the stake came back.
     Raise an alert and end with status 1.
-15. **Unreadable elector.**
-    - DePool validator: say that the bid was sent and not confirmed. End with status 0.
-    - Solo or nominator validator: wait up to 120 s for the staking account's balance to fall by
-      the stake, with 2 tokens of slack. Fallen: say that the stake left and is not confirmed,
-      and end with status 0. Not fallen: the elector did not take the stake; raise an alert and
-      end with status 1.
 
 **Result**
 
@@ -297,7 +287,7 @@ A run's status is the last script's. Status 1 is also how a script says "nothing
 
 | Status | `prepare_elections.sh`                                         | `take_part_in_elections.sh`                                     |
 | ------ | -------------------------------------------------------------- | --------------------------------------------------------------- |
-| 0      | done, or nothing was owed, or the DePool was already set       | the bid is registered, was registered before, is stopped, was sent to an unreadable elector, or waits for a signature elsewhere |
+| 0      | done, or nothing was owed, or the DePool was already set       | the bid is registered, was registered before, is stopped, or waits for a signature elsewhere |
 | 1      | a failure; no election open; the node already bid              | a failure; no election open; the node already bid; the bid did not register |
 | 3      | solo, nominator: a pending transaction to the elector or the contract | the same                                                 |
 | 4      | DePool: a pending transaction to the DePool                    | DePool: a pending transaction to the DePool or a proxy          |

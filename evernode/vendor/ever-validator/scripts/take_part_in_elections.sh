@@ -304,9 +304,6 @@ fi
 # Checking if you have already participated
 echo "---INFO: Checking if you have already participated in this elections ($elections_id)"
 declare -i ADNL_Stake ADNL_Time ADNL_Max_Factor
-# Whether the elector's own participant list can be consulted. When it cannot,
-# the bid still goes out and the verdict comes from what the money did.
-Elector_Readable=true
 # Check node ADNL present in Elector's participants list
 # "CurrADNL Curr_ID Next_ADNL Next_ID"
 if ! Engine_ADNLs=$(Get_Engine_ADNL); then
@@ -330,28 +327,8 @@ if [[ "$Engine_ADNLs" != "null" ]];then
             3) echo "###-ERROR(${SelfScriptName} line $LINENO): Elections is closed" ;;
             4) echo "---INFO: ADNL not found in Elector's participants list; preparing a new bid" ;;
             5) echo "###-ERROR(${SelfScriptName} line $LINENO): Unknown Elector type: $ELECTOR_TYPE" ;;
-            6) echo "+++-WARNING(${SelfScriptName} line $LINENO): The elector's participant list cannot be read with any bundled interface description, so whether this node already bid has to be decided from what this node itself recorded." ;;
         esac
-        # An elector this node cannot read must not stop it validating. The
-        # question the list answers is only "did I already bid in this
-        # election", and bidding twice would spend the stake twice - so it is
-        # answered from the request file this node writes immediately before
-        # it sends a bid. Erring towards "already bid" costs one round;
-        # erring the other way costs principal, so the file is trusted.
-        if [[ $error_code -eq 6 ]];then
-            Elector_Readable=false
-            if [[ -f ${CURR_ELECTIONS_DIR}/${elections_id}_query.boc ]];then
-                echo "+++-WARNING(${SelfScriptName} line $LINENO): This node has a request on file for elections ${elections_id}, so it has already bid and will not bid again. Acceptance could not be confirmed; check the elector directly before assuming the round was missed."
-                echo
-                echo "+++INFO: $SelfScriptName FINISHED $(date +%s) / $(date +'%F %T %Z')"
-                echo "================================================================================================"
-                exit 0
-            fi
-            echo "---INFO: no request on file for elections ${elections_id}; bidding."
-            # ADNL_Found still says "unreadable", which the check below would
-            # take for a bid already in the list.
-            ADNL_Found="absent"
-        elif [[ $error_code -ne 4 ]] || [[ $ADNL_Found != "absent" ]]; then
+        if [[ $error_code -ne 4 ]] || [[ $ADNL_Found != "absent" ]]; then
             exit 1
         fi
     fi
@@ -648,14 +625,6 @@ esac
 #####################################################################################################
 ###############  Send request to participate in elections ###########################################
 #####################################################################################################
-# Sampled before anything is sent, so an unreadable elector can still be
-# answered by what the money did. Read for every mode, used only when needed.
-# Staking_Amount is the stake itself: a nominator's wallet sends only the fee.
-declare -i Staking_Balance_Before=0 Staking_Amount=0
-case "$STAKE_MODE" in
-    msig)      Staking_Balance_Before=$Validator_Acc_Balance_nT; Staking_Amount=$NANOSTAKE ;;
-    nominator) Staking_Balance_Before=$Nominator_Balance_nT; Staking_Amount=$Nominator_Stake_nT ;;
-esac
 declare -i New_Trans_Qty=0
 # ===============================================================
 # make boc for sending
@@ -773,47 +742,6 @@ declare -i Bid_Deadline=$(( $(date +%s) + 2 * ${MSG_LIFETIME:-60} ))
 if ! Bid_ADNL=$(Get_Engine_ADNL_For_Election "$elections_id");then
     echo "###-ERROR(${SelfScriptName} line $LINENO): Cannot find this node's validator key for elections $elections_id in ${NODE_CFG_DIR}/config.json, so the bid cannot be verified." \
         | tee -a "${CURR_ELECTIONS_DIR}/${elections_id}.log"
-    exit 1
-fi
-# When the elector's list cannot be read, the registration cannot be confirmed,
-# but the money can be followed. A stake still in the staking account was not
-# taken, which is a failure. A stake that left was most likely accepted, but a
-# refused one comes back a few blocks later, so that is reported as unconfirmed.
-if ! $Elector_Readable;then
-    Staking_Account=""
-    case "$STAKE_MODE" in
-        msig)      Staking_Account="$Validator_addr" ;;
-        nominator) Staking_Account="$NOMINATOR_ADDR" ;;
-    esac
-    if [[ -z $Staking_Account ]];then
-        # A DePool stakes from its own rounds, so no single account's balance
-        # answers this. Report the submission and what was not checked.
-        echo "+++-WARNING: The bid in elections $elections_id was submitted, but the elector's participant list cannot be read with any bundled interface description, so its acceptance was not confirmed. Check the elector before assuming the round was won or missed." \
-            | tee -a "${CURR_ELECTIONS_DIR}/${elections_id}.log"
-        echo
-        echo "+++INFO: $SelfScriptName FINISHED $(date +%s) / $(date  +'%F %T %Z')"
-        echo "================================================================================================"
-        exit 0
-    fi
-    # The slack covers the token the elector sends back with its confirmation.
-    declare -i Stake_Gone_Below=$(( Staking_Balance_Before - Staking_Amount + 2000000000 ))
-    if Await_Effect "The stake leaving ${Staking_Account}" "$Bid_Deadline" \
-            "$LC_Send_MSG_Timeout" Effect_Account_Balance_At_Most \
-            "$Staking_Account" "$Stake_Gone_Below";then
-        echo "+++-WARNING: The stake of $(( Staking_Amount / 1000000000 )) tokens left ${Staking_Account}, but the elector's participant list cannot be read, so its acceptance in elections $elections_id is not confirmed. Check the elector before assuming the round was won or missed." \
-            | tee -a "${CURR_ELECTIONS_DIR}/${elections_id}.log"
-        echo
-        echo "+++INFO: $SelfScriptName FINISHED $(date +%s) / $(date  +'%F %T %Z')"
-        echo "================================================================================================"
-        exit 0
-    fi
-    echo "###-ERROR(${SelfScriptName} line $LINENO): The stake for elections $elections_id is still in ${Staking_Account}, so the elector did not take it: either the request never arrived or it was refused and returned. The elector's participant list could not be read to say which." \
-        | tee -a "${CURR_ELECTIONS_DIR}/${elections_id}.log"
-    Send_msg_toTelBot "$VALIDATOR_NAME Server" \
-        "$Tg_SOS_sign ###-ERROR: The stake for elections $elections_id did not leave the staking account." > /dev/null 2>&1
-    echo
-    echo "+++INFO: $SelfScriptName FINISHED $(date +%s) / $(date  +'%F %T %Z')"
-    echo "================================================================================================"
     exit 1
 fi
 if Await_Effect "The bid in elections $elections_id" "$Bid_Deadline" \

@@ -702,7 +702,7 @@ The run these rules belong to is in [elections.md](elections.md).
   newest key for an election. A bid registered under an older key would hold a seat the node
   cannot validate in.
 - **Enforced by.** `take_part_in_elections.sh`.
-- **Checked by.** `tests/test_elector_abi.py`, `tests/test_nominator.py`.
+- **Checked by.** `tests/test_nominator.py`.
 
 ### ELECT-2
 
@@ -711,24 +711,22 @@ The run these rules belong to is in [elections.md](elections.md).
 - **Rule.** A run sends a bid only after it has read the elector's participant list and not found
   this election's key in it. A list that cannot be read ends the run. Once a run has seen the node
   in the list it writes `ID_elector-confirmed-bid.txt`, and no later run asks or bids in that
-  election. One exception: with an elector that no bundled interface description decodes, the run
-  bids if it has no request on file and never bids again once it has one.
-- **Why.** Both electors add a second stake from the same wallet and key to the first.
-- **Enforced by.** `take_part_in_elections.sh`, `Elector_ADNL_Search`, `Resolve_Elector_ABI`.
-- **Checked by.** `tests/test_elector_abi.py`, `tests/test_election_verdict.py`.
+  election.
+- **Why.** The elector adds a second stake from the same wallet and key to the first.
+- **Enforced by.** `take_part_in_elections.sh`, `Elector_ADNL_Search`.
+- **Checked by.** `tests/test_import_scripts.py`, `tests/test_election_verdict.py`.
 
 ### ELECT-3
 
 **A bid counts when the elector lists the node.**
 
 - **Rule.** A bid is confirmed only when the elector lists the node's ADNL address for this
-  election. With an elector that cannot be read, the bid is reported as not confirmed; for a solo
-  or nominator validator a stake still in the staking account is reported as a failure.
+  election.
 - **Why.** A signed Safe transaction is not a registered bid: the DePool, the contract or the
   elector can still refuse it.
 - **Enforced by.** `Effect_Elector_Has_Our_ADNL`, `Get_Engine_ADNL_For_Election`,
-  `Effect_Account_Balance_At_Most`, `take_part_in_elections.sh`.
-- **Checked by.** `tests/test_election_verdict.py`, `tests/test_elector_abi.py`.
+  `take_part_in_elections.sh`.
+- **Checked by.** `tests/test_election_verdict.py`.
 
 ### ELECT-4
 
