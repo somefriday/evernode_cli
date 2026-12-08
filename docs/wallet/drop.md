@@ -28,6 +28,7 @@ Checks that this node owes nothing as a validator, shows the Safe and the pool w
   - is in the next validator set, until that round ends;
   - has its elections on: run `election stop` first;
   - holds a validator key for the election open now, until the election closes. The node made that key to bid, so it applied or is applying.
+  - is a solo validator whose stake the elector still holds or owes: wait until the hold time has passed, then run `stake recover`. Only this node's keys can bring a solo stake back.
 - A refusal names every reason that applies.
 - These are this node's own state. The same Safe and pool may be validating through another server, whose node uses its own keys; the drop does not affect it.
 - Shows the Safe and the pool as read now: addresses, balances, stakes and what the elector owes. If they cannot be read, it says so and goes on.

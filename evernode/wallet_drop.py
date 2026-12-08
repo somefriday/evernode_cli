@@ -3,7 +3,8 @@
 Nothing is sent and no contract is touched. The Safe and the pool keep what they hold, and another
 server may manage them now. Only this node's own state decides whether it may drop: it must be out
 of the current and the next validator set, its elections must be off, and it must hold no
-validator key for the election open now. A reading that cannot be made refuses.
+validator key for the election open now. A solo validator's stake must be back as well: only this
+node's keys can recover it. A reading that cannot be made refuses.
 
 No key is deleted. Everything in keys/, and the pool's prepared files, move into
 nodes/NAME/dropped/<UTC time>/, root-only, beside a record of what the node was.
@@ -111,11 +112,46 @@ def refuse(store, config):
             f"it holds a validator key for the election open now, for the round that starts "
             f"{_when(election)}, so it applied or is applying: wait until the election closes"
         )
+    if configuration.validator_type(config) == "solo":
+        reasons += _solo_stake_reasons(store, config)
     if reasons:
         raise process.OperationError(
             f"{name} cannot be dropped now:\n" + "\n".join(f"  - {reason}" for reason in reasons)
             + "\nDrop it once none of these applies."
         )
+
+
+def _solo_stake_reasons(store, config):
+    """A solo validator's stake still at the elector, held or owed. Only this node's Safe keys can
+    bring it back, so the drop waits for it; the other types' stakes come back without this node.
+
+    Held is read from the elector's own list of past elections, never estimated: the elector
+    starts a round's hold time only when it sees the set retire, which a slow switch delays."""
+    name = config["name"]
+    frozen = {item["id"]: item["unfreeze_at"] for item in scripts.read_elector_past_elections(store, config)}
+    starts = nodes.validator_set_starts(config)
+    reasons = []
+    for item in nodes.elected_rounds(store, config):
+        # the current and the next round are named above
+        if item["round"] == "previous" and item["utime_since"] in frozen:
+            reasons.append(
+                f"the elector holds its stake of the round that started {_when(item['utime_since'])} "
+                f"until {_when(frozen[item['utime_since']])}: wait until then, then run "
+                f"evernode stake recover -n {name}"
+            )
+    # A hold time longer than a round keeps rounds older than the node's two validator keys reach.
+    for election in sorted(set(frozen) - set(starts.values())):
+        reasons.append(
+            f"the elector still holds the stakes of an older round, which started {_when(election)}, "
+            f"until {_when(frozen[election])}, and this node's may be among them: wait until then"
+        )
+    address = (config.get("wallet") or {}).get("wallet_address")
+    if address:
+        credit = scripts.read_elector_credit(store, config, address, required=True)
+        owed = _number(credit.get("recoverable_nanotokens"))
+        if owed:
+            reasons.append(f"the elector owes its Safe {_tokens(owed)} tokens: run evernode stake recover -n {name}")
+    return reasons
 
 
 def _number(value):
@@ -135,7 +171,7 @@ def _account_status(store, config, address):
     return scripts.read_account_status(store, config, address) or "unreadable too"
 
 
-def _safe_facts(store, config, kind):
+def _safe_facts(store, config):
     profile = config.get("wallet") or {}
     address = profile.get("wallet_address")
     if not address:
@@ -150,12 +186,6 @@ def _safe_facts(store, config, kind):
         f"  {found.get('wallet_status') or 'unknown'}; balance {_tokens(_number(found.get('wallet_balance_nanotokens')))} "
         f"tokens; {len(pending)} unsigned transaction(s)."
     )
-    if kind == "solo":
-        try:
-            owed = scripts.read_elector_credit(store, config, address).get("recoverable_nanotokens")
-            lines.append(f"  The elector owes it {_tokens(_number(owed))} tokens.")
-        except process.OperationError as exc:
-            lines.append(f"  What the elector owes it could not be read ({exc}).")
     return lines
 
 
@@ -223,7 +253,7 @@ def warn(store, config):
     """Refuse a node that may not drop; else print what it forgets, as read now, then the red warning."""
     refuse(store, config)
     kind = configuration.validator_type(config)
-    lines = _safe_facts(store, config, kind)
+    lines = _safe_facts(store, config)
     pool_facts = {"depool": _depool_facts, "nominator": _nominator_facts, "denominator": _denominator_facts}
     if kind in pool_facts:
         lines += pool_facts[kind](store, config)

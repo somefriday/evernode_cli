@@ -465,6 +465,18 @@ Command: [`wallet drop`](../wallet/drop.md). Code: `wallet_drop.refuse`, `warn`,
   2. the node is in the next validator set (`in_next_vset_p36`), until that round ends;
   3. its elections are on (`elections.schedule_can_bid`);
   4. it holds a validator key for the election open now (`nodes.pending_election`).
+  5. it is a solo validator, and the elector still holds its stake or owes it:
+     - the elector's own list of past elections (`scripts.read_elector_past_elections`) names the
+       election of the previous set, which this node validated in (`nodes.elected_rounds`). The
+       refusal gives the elector's own unfreeze time: the elector starts a round's hold time when it
+       sees the set retire, so the time is never estimated.
+     - that list names an election older than the published sets (`nodes.validator_set_starts`),
+       which the node's two validator keys no longer reach;
+     - the elector owes the Safe a credit (`scripts.read_elector_credit`, required).
+
+     Only this node's Safe keys can bring a solo stake back. The other types' stakes come back without
+     this node: through the nominator's owner, anyone's tick of a DePool, or anyone's requests to a
+     pool.
 - Readings that can be made. A node that is not synchronized is refused, and so is a set the console
   does not report or a key list that cannot be read.
 
@@ -475,7 +487,7 @@ pool does so with its own node's keys.
 
 1. Run the checks above.
 2. Print the Safe and the pool as read now:
-   - the Safe's status, balance and unsigned transactions, and what the elector owes a solo Safe;
+   - the Safe's status, balance and unsigned transactions;
    - the DePool's rounds, the nominator contract's balance and stakes at the elector, or each pool's
      stakers and funds.
 

@@ -382,8 +382,14 @@ if [[ $elector_type != fift && $elector_type != solidity ]];then
 fi
 # What the elector owes this wallet from rounds that have already finished.
 # Owed nothing is the normal state, so a failed read is zero, not a failure
-# that aborts the report.
-recoverable=$(Elector_Owes "$EVERNODE_WALLET") || recoverable=0
+# that aborts the report, unless the caller must know (EVERNODE_CREDIT_REQUIRED).
+if ! recoverable=$(Elector_Owes "$EVERNODE_WALLET");then
+    if [[ -n ${EVERNODE_CREDIT_REQUIRED:-} ]];then
+        echoerr "###-ERROR: could not read what the elector owes ${EVERNODE_WALLET}."
+        exit 1
+    fi
+    recoverable=0
+fi
 """
 
 SOLO_STAKE_STATUS = r"""
@@ -684,16 +690,19 @@ jq -cn --arg elector "$elector_addr" --arg type "$elector_type" \
 """
 
 
-def read_elector_credit(store, config, address, timeout=300):
+def read_elector_credit(store, config, address, timeout=300, *, required=False):
     """Read what the elector owes one address, which need not be a wallet.
 
     A nominator contract holds the stake, so the credit is recorded against
     the contract rather than against a multisig. This asks only the elector,
-    without the multisig getters a Safe would answer.
+    without the multisig getters a Safe would answer. A read that fails counts
+    as nothing owed, unless `required`: then it is refused.
     """
     scripts_dir = _import_verification_context(store, config)
     environment = os.environ.copy()
     environment["EVERNODE_WALLET"] = address
+    if required:
+        environment["EVERNODE_CREDIT_REQUIRED"] = "1"
     result = process.execute_command(
         ["bash", "-c", SOLO_STAKE_PRELUDE + ELECTOR_CREDIT_STATUS],
         cwd=scripts_dir,
@@ -714,6 +723,55 @@ set +u
 source ./env.sh
 source ./functions.shinc
 """
+
+# The elections whose stakes the elector still holds, each with the time it unfreezes them. The
+# elector sets that time itself, when it sees the set retire, so only its own list says when a
+# stake is free. A FunC elector lists them in pairs; the Solidity one in its state's map.
+ELECTOR_PAST_ELECTIONS = KIT_PRELUDE + r"""
+result=$(Get_Current_Elector_Type) || { echoerr "###-ERROR: could not read the elector."; exit 1; }
+read -r elector type <<< "$result"
+boc="${INPL_ELECTIONS_WORK_DIR}/${elector##*:}.boc"
+case $type in
+    fift)
+        answer=$($CALL_CLI runget --boc "$boc" past_elections_list 2>&1) \
+            || { echoerr "###-ERROR: the elector did not list its past elections."; exit 1; }
+        past=$(grep "Result:" <<< "$answer" | sed 's/^Result: //' | jq -c '
+            def pairs: if . == null then empty else .[0], (.[1] | pairs) end;
+            [.[0] | pairs | {id: .[0], unfreeze_at: .[1]}]')
+        ;;
+    solidity)
+        answer=$($CALL_CLI -j run --boc "$boc" get '{}' --abi "${INPL_Elector_ABI}" 2>&1) \
+            || { echoerr "###-ERROR: the elector did not list its past elections."; exit 1; }
+        past=$(jq -c '[.past_elections | to_entries[] | {id: .key, unfreeze_at: .value.unfreeze_at}]' <<< "$answer")
+        ;;
+    *)
+        echoerr "###-ERROR: unknown elector type ${type}"
+        exit 1
+        ;;
+esac
+[[ -n $past ]] || { echoerr "###-ERROR: the elector's past elections could not be read."; exit 1; }
+jq -cn --argjson past "$past" '{past_elections: $past}'
+"""
+
+
+def read_elector_past_elections(store, config, timeout=300):
+    """The elections whose stakes the elector still holds: each one's id, which is the start of
+    the set it elected, and when the elector unfreezes it. Refused when it cannot be read."""
+    scripts_dir = _import_verification_context(store, config)
+    result = process.execute_command(
+        ["bash", "-c", ELECTOR_PAST_ELECTIONS], cwd=scripts_dir, env=os.environ.copy(), timeout=timeout
+    )
+
+    def number(value):
+        text = str(value)
+        return int(text, 16) if text.startswith("0x") else int(text)
+
+    try:
+        listed = json.loads(result.stdout.strip().splitlines()[-1])["past_elections"]
+        return [{"id": number(item["id"]), "unfreeze_at": number(item["unfreeze_at"])} for item in listed]
+    except (IndexError, KeyError, TypeError, ValueError) as exc:
+        raise process.OperationError("Could not read the elector's past elections") from exc
+
 
 # The kit's search answers with an exit code; each one is a different state.
 OPEN_BID_STATUS = r"""

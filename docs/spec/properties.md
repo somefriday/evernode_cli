@@ -495,6 +495,8 @@ them in 0.6.31 ([SETUP-8](#setup-8)). The rule is kept below as it stood.
   - it is in neither the current nor the next validator set;
   - it has no election schedule that can bid;
   - it holds no validator key for the election open now.
+  - if it is a solo validator: the elector's own list of past elections holds no stake of its, and
+    the elector owes its Safe no credit.
 
   Each is read again under the node's operation and election locks, and a reading that cannot be
   made refuses. The drop sends nothing and never deletes a file: everything in `keys/` and the pool's
@@ -502,9 +504,10 @@ them in 0.6.31 ([SETUP-8](#setup-8)). The rule is kept below as it stood.
   `record.json`.
 - **Why.** A node dropped while it holds a seat, or a bid that can still win one, leaves a round
   without its validator, and the stake behind it open to a fine. What the Safe and the pool hold stays
-  on chain, and recovering it needs their keys.
-- **Enforced by.** `wallet_drop.refuse`, `wallet_drop.drop`, `wallet_drop._keep`,
-  `setup_actions.ELECTION_LOCKED_ACTIONS`.
+  on chain, and recovering it needs their keys. A solo stake left at the elector has nothing else to
+  bring it back.
+- **Enforced by.** `wallet_drop.refuse`, `wallet_drop._solo_stake_reasons`, `wallet_drop.drop`,
+  `wallet_drop._keep`, `setup_actions.ELECTION_LOCKED_ACTIONS`.
 - **Checked by.** `tests/test_wallet_drop.py`.
 
 ### SETUP-9

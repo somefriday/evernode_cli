@@ -831,6 +831,17 @@ def elected_rounds(store, config):
     return rounds
 
 
+def validator_set_starts(config):
+    """When each published validator set starts: previous (config param 32), current (34) and
+    next (36). An election's id is the start of the set it elects."""
+    starts = {}
+    for label, number in VALIDATOR_SETS:
+        validator_set = _run_console(config, f"getconfig {number}").get(f"p{number}")
+        if isinstance(validator_set, dict):
+            starts[label] = int(validator_set["utime_since"])
+    return starts
+
+
 def _refuse_with_pending_bid(store, config, action):
     """Stop an operator taking a node out while the election it bid in is open."""
     try:

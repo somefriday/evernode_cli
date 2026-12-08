@@ -4,13 +4,15 @@ is kept, and the node goes back to just after node create."""
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from evernode import cli, configuration, process, role, wallet_drop
+from evernode import cli, configuration, process, role, scripts, wallet_drop
 from support import make_node_configuration
 
 SAFE = "-1:" + "a" * 64
@@ -20,6 +22,9 @@ POOLS = [{"label": "A", "address": "-1:" + "d" * 64}, {"label": "B", "address": 
 # 2026-12-08 01:00:00Z and 02:00:00Z
 ROUND_END, NEXT_ROUND = 1796691600, 1796695200
 OUT = {"in_current_vset_p34": False, "in_next_vset_p36": False}
+# The published sets: the previous one ran 00:20-00:40Z, the current one runs 00:40-01:00Z.
+PREVIOUS, CURRENT = ROUND_END - 2400, ROUND_END - 1200
+STARTS = {"previous": PREVIOUS, "current": CURRENT}
 
 
 def node(validator_type="depool", stage="ready-for-elections", mode="new", **changes):
@@ -82,7 +87,7 @@ class WalletDropTests(unittest.TestCase):
         )
 
     def drop(self, *flags, config=None, statistics=None, bidding=False, election=None, keys=(),
-             tty_answer=None, pending=None, later_election=None):
+             tty_answer=None, pending=None, later_election=None, elected=(), frozen=(), owed="0"):
         """Run wallet drop; returns (exit code, output, the saved config or None, the schedule mock)."""
         store = MagicMock()
         store.node_directory.side_effect = lambda name: self.tmp / "nodes" / name
@@ -90,45 +95,53 @@ class WalletDropTests(unittest.TestCase):
         # Read twice: before the question, and again under the election lock.
         elections_seen = [election, election if later_election is None else later_election]
         wallet = pending if isinstance(pending, Exception) else None
-        with (
-            patch("evernode.cli.require_root_privileges"),
-            patch("evernode.cli.storage.NodeStateStore", return_value=store),
-            patch("evernode.setup_actions.scripts.require_node_console"),
-            patch("evernode.setup_actions.elections.hold_election_lock"),
-            patch("evernode.wallet_drop.nodes.fetch_node_statistics", return_value=dict(statistics or OUT)),
-            patch("evernode.wallet_drop.nodes.is_node_synchronized", return_value=True),
-            patch("evernode.wallet_drop.nodes.fetch_chain_parameter",
-                  side_effect=lambda config, number: {"utime_until": ROUND_END if number == 34 else NEXT_ROUND}),
-            patch("evernode.wallet_drop.elections.schedule_can_bid", return_value=bidding),
-            patch("evernode.wallet_drop.nodes.validator_keys", return_value=list(keys)),
-            patch("evernode.wallet_drop.nodes.pending_election", side_effect=elections_seen),
-            patch("evernode.wallet_drop.elections.disable_node_election_schedule") as schedule,
-            patch("evernode.scripts.read_wallet_pending", side_effect=wallet,
-                  return_value=None if wallet else {"wallet_status": "Active", "wallet_balance_nanotokens": "12500000000",
-                                                    "pending_transactions": [{"id": "1"}]}),
-            patch("evernode.scripts.read_elector_credit", return_value={"recoverable_nanotokens": "3000000000"}),
-            patch("evernode.scripts.read_account_status", return_value="Active"),
-            patch("evernode.scripts.read_depool_state", return_value={
+        # One stack: Python allows 20 nested blocks, and a with statement counts one for each manager.
+        with contextlib.ExitStack() as stack:
+            enter = stack.enter_context
+            enter(patch("evernode.cli.require_root_privileges"))
+            enter(patch("evernode.cli.storage.NodeStateStore", return_value=store))
+            enter(patch("evernode.setup_actions.scripts.require_node_console"))
+            enter(patch("evernode.setup_actions.elections.hold_election_lock"))
+            enter(patch("evernode.wallet_drop.nodes.fetch_node_statistics", return_value=dict(statistics or OUT)))
+            enter(patch("evernode.wallet_drop.nodes.is_node_synchronized", return_value=True))
+            enter(patch("evernode.wallet_drop.nodes.fetch_chain_parameter",
+                        side_effect=lambda config, number: {"utime_until": ROUND_END if number == 34 else NEXT_ROUND}))
+            enter(patch("evernode.wallet_drop.elections.schedule_can_bid", return_value=bidding))
+            enter(patch("evernode.wallet_drop.nodes.validator_keys", return_value=list(keys)))
+            enter(patch("evernode.wallet_drop.nodes.pending_election", side_effect=elections_seen))
+            schedule = enter(patch("evernode.wallet_drop.elections.disable_node_election_schedule"))
+            enter(patch("evernode.scripts.read_wallet_pending", side_effect=wallet,
+                        return_value=None if wallet else {"wallet_status": "Active", "wallet_balance_nanotokens": "12500000000",
+                                                          "pending_transactions": [{"id": "1"}]}))
+            rounds = enter(patch("evernode.wallet_drop.nodes.elected_rounds", return_value=list(elected)))
+            enter(patch("evernode.wallet_drop.nodes.validator_set_starts", return_value=dict(STARTS)))
+            enter(patch("evernode.scripts.read_elector_past_elections",
+                        side_effect=frozen if isinstance(frozen, Exception) else None,
+                        return_value=None if isinstance(frozen, Exception) else list(frozen)))
+            credit = enter(patch("evernode.scripts.read_elector_credit",
+                                 side_effect=owed if isinstance(owed, Exception) else None,
+                                 return_value=None if isinstance(owed, Exception) else {"recoverable_nanotokens": owed}))
+            enter(patch("evernode.scripts.read_account_status", return_value="Active"))
+            enter(patch("evernode.scripts.read_depool_state", return_value={
                 "self_balance_tokens": "21.5", "own_total_nanotokens": 40000000000000,
                 "rounds": [{"stake": "40000000000000", "participantQty": "2"}],
-            }),
-            patch("evernode.nominator.info", return_value={
+            }))
+            enter(patch("evernode.nominator.info", return_value={
                 "state": "Active", "liquid_nanotokens": "5000000000", "recoverable_nanotokens": "0", "at_elector": [],
-            }),
-            patch("evernode.denominator.info", return_value={"pools": [
+            }))
+            enter(patch("evernode.denominator.info", return_value={"pools": [
                 {"pool": "A", "phase": "idle", "balance_nanotokens": "2000000000000", "stakers": 3,
                  "stakers_funds_nanotokens": "1000000000000", "validator_funds_nanotokens": "999000000000",
                  "recoverable_nanotokens": "0"},
-            ]}),
-            patch("evernode.ui.sys.stdin") as stdin,
-            patch("builtins.input", return_value=tty_answer or "") as asked,
-            contextlib.redirect_stdout(io.StringIO()) as output,
-            contextlib.redirect_stderr(io.StringIO()) as errors,
-        ):
+            ]}))
+            stdin = enter(patch("evernode.ui.sys.stdin"))
+            asked = enter(patch("builtins.input", return_value=tty_answer or ""))
+            output = enter(contextlib.redirect_stdout(io.StringIO()))
+            errors = enter(contextlib.redirect_stderr(io.StringIO()))
             stdin.isatty.return_value = tty_answer is not None
             code = cli.main(["wallet", "drop", "-n", "validator01", *flags])
         saved = store.save_node_config.call_args.args[0] if store.save_node_config.called else None
-        self.asked, self.stdout = asked, output.getvalue()
+        self.asked, self.stdout, self.rounds, self.credit = asked, output.getvalue(), rounds, credit
         return code, output.getvalue() + errors.getvalue(), saved, schedule
 
     def archives(self):
@@ -236,7 +249,82 @@ class WalletDropTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.asked.assert_called_once_with(asked)
                 self.assertIsNone(saved)
-        self.assertIn("The elector owes it 3 tokens.", self.drop(config=node(validator_type="solo"), tty_answer="n")[1])
+
+    def test_a_solo_validator_waits_for_its_stake_held_or_owed_by_the_elector(self):
+        solo = node(validator_type="solo")
+        validated = {"round": "previous", "utime_since": PREVIOUS, "utime_until": CURRENT}
+        # The elector saw the set retire 134 s late, so it holds the stake that much past the round's
+        # end plus the hold time: its own time is the one named.
+        listed = [{"id": PREVIOUS, "unfreeze_at": CURRENT + 600 + 134}, {"id": CURRENT, "unfreeze_at": ROUND_END + 600}]
+        held = ("the elector holds its stake of the round that started 2026-12-08 00:20:00Z until 2026-12-08 00:52:14Z: "
+                "wait until then, then run evernode stake recover -n validator01")
+        owes = "the elector owes its Safe 50,000 tokens: run evernode stake recover -n validator01"
+        code, out, saved, schedule = self.drop("--yes", config=solo, elected=[validated], frozen=listed)
+        self.assertEqual(code, 1)
+        self.assertIn(f"  - {held}", out)
+        self.assert_nothing_changed(saved, schedule)
+        # unfrozen, not taken back yet
+        code, out, saved, schedule = self.drop("--yes", config=solo, elected=[validated], frozen=listed[1:],
+                                               owed="50000000000000")
+        self.assertEqual(code, 1)
+        self.assertIn(f"  - {owes}", out)
+        self.assertNotIn("the elector holds", out)
+        self.assertEqual(self.credit.call_args.kwargs, {"required": True})
+        self.assert_nothing_changed(saved, schedule)
+        # listed with the other reasons; the current round is not named twice
+        current = {"round": "current", "utime_since": CURRENT, "utime_until": ROUND_END}
+        code, out, saved, schedule = self.drop(
+            "--yes", config=solo, elected=[validated, current], frozen=listed, owed="50000000000000", bidding=True,
+            statistics={"in_current_vset_p34": True, "in_next_vset_p36": False})
+        self.assertEqual(code, 1)
+        for reason in ("it is in the current validator set", "its elections are on", held, owes):
+            self.assertIn(reason, out)
+        self.assertEqual(out.count("the elector holds its stake"), 1)
+        self.assert_nothing_changed(saved, schedule)
+        # back and recovered: the drop goes through
+        code, out, saved, _ = self.drop("--yes", config=solo, elected=[validated], frozen=listed[1:])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(saved["setup_stage"], "node-started")
+
+    def test_other_validators_frozen_rounds_do_not_hold_a_solo_drop(self):
+        """The elector always holds the current set's stakes, and the previous set's through its hold
+        time: a node that was in neither has nothing there."""
+        listed = [{"id": PREVIOUS, "unfreeze_at": CURRENT + 600}, {"id": CURRENT, "unfreeze_at": ROUND_END + 600}]
+        code, out, saved, _ = self.drop("--yes", config=node(validator_type="solo"), frozen=listed)
+        self.assertEqual(code, 0, out)
+
+    def test_a_round_older_than_the_published_sets_holds_a_solo_drop(self):
+        """With a hold time longer than a round, the node's two validator keys no longer reach it."""
+        older = PREVIOUS - 1200
+        code, out, saved, schedule = self.drop(
+            "--yes", config=node(validator_type="solo"), frozen=[{"id": older, "unfreeze_at": ROUND_END + 60}])
+        self.assertEqual(code, 1)
+        self.assertIn("the elector still holds the stakes of an older round, which started 2026-12-08 00:00:00Z, "
+                      "until 2026-12-08 01:01:00Z, and this node's may be among them: wait until then", out)
+        self.assert_nothing_changed(saved, schedule)
+
+    def test_a_solo_stake_that_cannot_be_read_refuses(self):
+        solo = node(validator_type="solo")
+        for keywords, refused in (
+            ({"owed": process.OperationError("Could not read what the elector owes " + SAFE)}, "Could not read what the elector owes"),
+            ({"frozen": process.OperationError("Could not read the elector's past elections")}, "Could not read the elector's past elections"),
+        ):
+            with self.subTest(refused=refused):
+                code, out, saved, schedule = self.drop("--yes", config=solo, **keywords)
+                self.assertEqual(code, 1)
+                self.assertIn(refused, out)
+                self.assert_nothing_changed(saved, schedule)
+
+    def test_the_other_types_stakes_do_not_hold_the_drop(self):
+        validated = {"round": "previous", "utime_since": PREVIOUS, "utime_until": CURRENT}
+        listed = [{"id": PREVIOUS, "unfreeze_at": CURRENT + 600}]
+        for kind in ("depool", "nominator", "denominator"):
+            with self.subTest(kind=kind):
+                code, out, saved, _ = self.drop("--yes", config=node(validator_type=kind), elected=[validated],
+                                                frozen=listed, owed="50000000000000")
+                self.assertEqual(code, 0, out)
+                self.rounds.assert_not_called()
+                (self.node / "elections" / "denominator").mkdir(exist_ok=True)
 
     def test_without_a_terminal_it_needs_yes(self):
         code, out, saved, schedule = self.drop()
@@ -329,6 +417,80 @@ class WalletDropTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertNotIn("wallet", saved)
         self.assertEqual(saved["setup_stage"], "node-started")
+
+
+@unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "Requires bash and jq")
+class RequiredCreditReadTests(unittest.TestCase):
+    """What the elector owes is read as nothing when the read fails, unless the caller must know."""
+
+    def read(self, owes, required):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        (folder / "env.sh").write_text("")
+        (folder / "functions.shinc").write_text(
+            "echoerr() { echo \"$@\" >&2; }\n"
+            "Get_Current_Elector_Type() { echo '-1:3333 fift'; }\n"
+            "Get_Current_Elections_ID() { echo 0; }\n"
+            f"Elector_Owes() {{ {owes}; }}\n"
+        )
+        environment = {"PATH": os.environ["PATH"], "EVERNODE_WALLET": SAFE}
+        if required:
+            environment["EVERNODE_CREDIT_REQUIRED"] = "1"
+        return subprocess.run(["bash", "-c", scripts.SOLO_STAKE_PRELUDE + scripts.ELECTOR_CREDIT_STATUS],
+                              cwd=folder, env=environment, capture_output=True, text=True, timeout=30)
+
+    def test_a_failed_read_is_nothing_owed_for_a_report(self):
+        result = self.read("return 1", required=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout.strip().splitlines()[-1])["recoverable_nanotokens"], "0")
+
+    def test_a_failed_read_refuses_when_the_caller_must_know(self):
+        result = self.read("return 1", required=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"could not read what the elector owes {SAFE}", result.stderr)
+        self.assertEqual(result.stdout.strip(), "")
+
+    def test_a_read_that_answers_is_the_same_either_way(self):
+        for required in (False, True):
+            result = self.read("echo 42", required=required)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout.strip().splitlines()[-1])["recoverable_nanotokens"], "42")
+
+
+@unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "Requires bash and jq")
+class ElectorPastElectionsTests(unittest.TestCase):
+    """The elections the elector still holds, read from its own list, for either kind of elector."""
+
+    def read(self, kind, answer, status=0):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        cli_stub = folder / "cli"
+        cli_stub.write_text(f"#!/bin/bash\ncat <<'ANSWER'\n{answer}\nANSWER\nexit {status}\n")
+        cli_stub.chmod(0o700)
+        (folder / "env.sh").write_text(f"CALL_CLI={cli_stub}\nINPL_ELECTIONS_WORK_DIR=/tmp\nINPL_Elector_ABI=abi\n")
+        (folder / "functions.shinc").write_text(
+            "echoerr() { echo \"$@\" >&2; }\n"
+            f"Get_Current_Elector_Type() {{ echo '-1:3333 {kind}'; }}\n"
+        )
+        with patch("evernode.scripts._import_verification_context", return_value=folder):
+            return scripts.read_elector_past_elections(MagicMock(), {"name": "validator01"})
+
+    def test_a_func_electors_list_in_pairs(self):
+        answer = ('Running get-method...\nSucceeded.\nResult: [[["1796690467","1796692267","0xf2e6","600"],'
+                  '[["1796689267","1796691201","0xab","600"],null]]]')
+        self.assertEqual(self.read("fift", answer), [
+            {"id": 1796690467, "unfreeze_at": 1796692267}, {"id": 1796689267, "unfreeze_at": 1796691201}])
+        self.assertEqual(self.read("fift", "Succeeded.\nResult: [null]"), [])
+
+    def test_a_solidity_electors_map(self):
+        answer = json.dumps({"past_elections": {"1796690467": {"unfreeze_at": "1796692267", "stake_held": "600"}}})
+        self.assertEqual(self.read("solidity", answer), [{"id": 1796690467, "unfreeze_at": 1796692267}])
+
+    def test_an_elector_that_does_not_answer_is_refused(self):
+        for kind, answer, status in (("fift", "Error: no state", 1), ("fift", "Succeeded.", 0), ("unknown", "", 0)):
+            with self.subTest(kind=kind, answer=answer):
+                with self.assertRaises(process.OperationError):
+                    self.read(kind, answer, status)
 
 
 if __name__ == "__main__":
