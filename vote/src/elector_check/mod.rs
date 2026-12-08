@@ -16,7 +16,7 @@ mod coverage;
 mod report;
 mod rules;
 mod scenarios;
-mod states;
+pub(crate) mod states;
 
 use anyhow::{Context, Result, bail};
 use ever_block::UInt256;

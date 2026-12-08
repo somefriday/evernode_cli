@@ -4,10 +4,13 @@ A complaint asks the elector to fine a validator's stake frozen in one
 election. The work is evernode-vote's: it reads the elector's own storage
 through a GraphQL endpoint. This module tells it which endpoint, through the
 same pipe evernode vote uses, so an endpoint's project key never shows in the
-engine's arguments.
+engine's arguments. An --elector-code folder, bundled or a validator's own, is
+compiled here first, as for evernode vote.
 
 Reading needs no root, no node and no key.
 """
+
+import contextlib
 
 from . import arguments, process, voting
 
@@ -28,4 +31,6 @@ def handle_complaint(args):
         print()
         return voting.run_engine(engine, "complaint", [args.command, "--help"])
     net = {"endpoint": voting.vote_endpoint(options), "nodes": []}
-    return voting.run_engine(engine, "complaint", [args.command, *rest], net)
+    with contextlib.ExitStack() as cleanup:
+        rest, _ = voting.compiled_elector_code(rest, cleanup)
+        return voting.run_engine(engine, "complaint", [args.command, *rest], net)

@@ -49,6 +49,7 @@ pub struct Frozen {
 }
 
 /// A complaint and the votes for it (`complaint_status#2d`).
+#[derive(Clone)]
 pub struct Complaint {
     /// the complaint cell's hash: the complaint's id
     pub hash: UInt256,

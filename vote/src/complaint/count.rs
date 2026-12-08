@@ -46,7 +46,6 @@ pub struct Evidence {
 }
 
 impl Evidence {
-    #[cfg(test)]
     pub fn cell(&self) -> Result<Cell> {
         use ever_block::{BuilderData, IBitstring};
         let mut b = BuilderData::new();

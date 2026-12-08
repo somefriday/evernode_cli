@@ -25,6 +25,7 @@ Reads the elector's storage through the GraphQL endpoint. Prints each election w
 - For the current set's election, the payout time is a plan: the elector sets it when it sees the set retire.
 - The fine is computed on the stake frozen now: the complaint's amount plus its share of the stake, at most the whole stake.
 - Votes: `accepted` once the fine is taken; else the share of the current set's weight that voted; `no votes in this set` when there are none, or only from an earlier set, which no longer count.
+- A warning says when the elector does not save votes, as mainnet's does not today: then no complaint can pass. It is found on a copy of the elector, by two votes of one stand-in key, as [complaint simulate](simulate.md) plays them.
 
 ## See also
 

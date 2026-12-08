@@ -8,6 +8,7 @@
 
 mod count;
 mod rule;
+mod simulate;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::Subcommand;
@@ -16,11 +17,13 @@ use tycho_types::models::{AccountState, OptionalAccount};
 use tycho_types::prelude::*;
 
 use crate::config::{ConfigAccount, ValidatorSet};
+use crate::elector::answers;
 use crate::elector::storage::{self, Complaint, Past, Storage};
 use crate::graphql::Graphql;
 use crate::node::Net;
 use crate::timeline::{parse_utc, span, utc};
 use count::{Count, Evidence, Round};
+use simulate::{Outcome, Plan};
 
 #[derive(Subcommand)]
 pub enum Cmd {
@@ -43,21 +46,66 @@ pub enum Cmd {
         #[arg(long)]
         to: String,
     },
+    /// Play a complaint to its end on a copy of the elector, with stand-in keys voting: nothing is sent
+    Simulate {
+        /// a filed complaint's hash, or its first 8 hex digits or more
+        #[arg(long, conflicts_with_all = ["validator", "election", "fine", "fine_share"])]
+        complaint: Option<String>,
+        /// the accused validator's public key, or its first 8 hex digits or more
+        #[arg(long, required_unless_present = "complaint")]
+        validator: Option<String>,
+        /// the election whose frozen stake to fine; default: the newest that holds the validator's stake
+        #[arg(long)]
+        election: Option<u32>,
+        /// the fine in tokens
+        #[arg(long, value_name = "TOKENS")]
+        fine: Option<String>,
+        /// the fine as a share of the stake, in percent
+        #[arg(long, value_name = "PERCENT")]
+        fine_share: Option<String>,
+        /// play it on this elector code, installed on the copy first (BOC: base64, or @file)
+        #[arg(long, value_name = "BOC")]
+        elector_code: Option<String>,
+    },
 }
 
 pub fn run(net: &Net, cmd: Cmd) -> Result<()> {
     let lines = match cmd {
-        Cmd::List => list(&View::read(net)?),
-        Cmd::Show { hash } => show(&View::read(net)?, net.chain()?, &hash),
+        Cmd::List => {
+            let view = View::read(net)?;
+            list(&view, saving(&view))
+        }
+        Cmd::Show { hash } => {
+            let view = View::read(net)?;
+            show(&view, net.chain()?, &hash, saving(&view))
+        }
         Cmd::Count { validator, from, to } => count_blocks(net, &validator, &from, &to),
+        Cmd::Simulate { complaint, validator, election, fine, fine_share, elector_code } => {
+            let view = View::read(net)?;
+            let code = elector_code.map(|boc| crate::proposal::load_boc(&boc).and_then(|c| crate::proposal::to_ever(&c))).transpose()?;
+            let plan = match complaint {
+                Some(hash) => Plan::Filed(view.find(&hash)?.1.hash.clone()),
+                None => {
+                    ensure!(fine.is_some() || fine_share.is_some(), "a complaint asks for a fine: --fine TOKENS, --fine-share PERCENT, or both");
+                    let (election, accused) = accused(&view.storage, validator.as_deref().unwrap_or_default(), election)?;
+                    let fine_part = fine_share.as_deref().map(parse_share).transpose()?.unwrap_or(0);
+                    Plan::New { election, accused, fine: fine.as_deref().map(parse_tokens).transpose()?.unwrap_or(0), fine_part }
+                }
+            };
+            let sb = simulate::copy(&view, code.as_ref())?;
+            let code = sb.code()?.repr_hash();
+            simulated(&view, &code, simulate::play(sb, plan, true)?)
+        }
     }?;
     lines.iter().for_each(|line| println!("{line}"));
     Ok(())
 }
 
-/// What a complaint command reads first: the config and the elector's storage, at one moment.
+/// What a complaint command reads first: the config and the elector, at one moment.
 pub struct View {
     pub cfg: ConfigAccount,
+    /// the elector's `Account` cell
+    pub elector: Cell,
     pub storage: Storage,
     pub current: ValidatorSet,
     pub next: Option<ValidatorSet>,
@@ -69,7 +117,7 @@ impl View {
         let cfg = net.config()?;
         let elector = net.chain()?.account(&cfg.elector_address()?)?.context("the elector's account does not exist")?;
         let storage = storage::read(&crate::proposal::to_ever(&data(&elector)?)?)?;
-        Ok(Self { current: cfg.current_vset()?, next: cfg.next_vset()?, cfg, storage, now: crate::now() as u32 })
+        Ok(Self { current: cfg.current_vset()?, next: cfg.next_vset()?, cfg, elector, storage, now: crate::now() as u32 })
     }
 
     /// The complaint whose hash is `hash` or starts with it, with its election.
@@ -137,12 +185,24 @@ impl Votes {
     }
 }
 
-fn list(view: &View) -> Result<Vec<String>> {
+/// A warning when the elector does not save votes, found on a copy; or that it could not be found.
+fn saving(view: &View) -> Option<String> {
+    match simulate::saves_votes(view) {
+        Ok(Some(false)) => Some("the elector does not save votes, so no complaint can pass on it".into()),
+        Ok(_) => None,
+        Err(e) => Some(format!("whether the elector saves votes is not known: {e:#}")),
+    }
+}
+
+fn list(view: &View, warning: Option<String>) -> Result<Vec<String>> {
     let past = &view.storage.past;
     if past.is_empty() {
         return Ok(vec!["The elector holds no frozen stakes, so there is nothing to complain about.".into()]);
     }
     let mut lines = vec![format!("The elector holds the stakes of {} election(s).", past.len())];
+    if let Some(warning) = warning {
+        lines.push(format!("WARNING: {warning}."));
+    }
     for election in past {
         let count = match election.complaints.len() {
             0 => "no complaints".to_string(),
@@ -169,7 +229,7 @@ impl Votes {
     }
 }
 
-fn show(view: &View, chain: &Graphql, hash: &str) -> Result<Vec<String>> {
+fn show(view: &View, chain: &Graphql, hash: &str, warning: Option<String>) -> Result<Vec<String>> {
     let (election, c) = view.find(hash)?;
     let mut lines = vec![format!("Complaint {}", c.hash.to_hex_string())];
     let mut row = |label: &str, text: String| lines.push(format!("  {label:<12} {text}"));
@@ -222,6 +282,9 @@ fn show(view: &View, chain: &Graphql, hash: &str) -> Result<Vec<String>> {
     }
     let votes = Votes::of(c, &view.current);
     row("votes", votes.words(&view.current));
+    if let Some(warning) = warning {
+        row("WARNING", warning);
+    }
     if let Votes::Counting { voters, .. } = &votes {
         row("voters", voters.iter().map(|i| format!("#{i}")).collect::<Vec<_>>().join(", "));
     }
@@ -276,6 +339,107 @@ fn find_key(set: &ValidatorSet, key: &str) -> Result<UInt256> {
         [] => bail!("no validator of the set of {} has key {key}", utc(set.utime_since)),
         _ => bail!("{} validators' keys start with {key}: give more of it", found.len()),
     }
+}
+
+/// The newest election that holds a frozen stake of the validator whose key is `key` or starts with it, or
+/// `election`, and the key.
+fn accused(storage: &Storage, key: &str, election: Option<u32>) -> Result<(u32, UInt256)> {
+    let key = key.trim().trim_start_matches("0x").to_ascii_lowercase();
+    ensure!(key.len() >= 8 && key.len() <= 64 && key.chars().all(|c| c.is_ascii_hexdigit()), "--validator: a public key is 64 hex digits; its first 8 or more will do");
+    let mut found: Vec<(u32, &UInt256)> = storage
+        .past
+        .iter()
+        .filter(|p| election.is_none_or(|e| p.id == e))
+        .flat_map(|p| p.frozen.keys().filter(|k| k.to_hex_string().starts_with(&key)).map(move |k| (p.id, k)))
+        .collect();
+    found.sort();
+    let mut keys: Vec<&UInt256> = found.iter().map(|(_, k)| *k).collect();
+    keys.dedup();
+    let place = election.map_or("any election".to_string(), |e| format!("election {e}"));
+    match keys.as_slice() {
+        [_] => Ok(found.last().map(|(id, k)| (*id, (*k).clone())).expect("one key found")),
+        [] => bail!("no stake frozen in {place} has key {key}"),
+        _ => bail!("{} keys with a stake frozen in {place} start with {key}: give more of it", keys.len()),
+    }
+}
+
+/// `--fine`: tokens, with up to 9 decimals.
+fn parse_tokens(text: &str) -> Result<u128> {
+    let wrong = || anyhow::anyhow!("--fine: {text:?} is not an amount of tokens, such as 101 or 0.5");
+    let (whole, frac) = text.trim().split_once('.').unwrap_or((text.trim(), ""));
+    ensure!(!whole.is_empty() && frac.len() <= 9 && (whole.to_string() + frac).bytes().all(|b| b.is_ascii_digit()), wrong());
+    let nano = whole.parse::<u128>().ok().and_then(|w| w.checked_mul(crate::EVER)).zip(format!("{frac:0<9}").parse::<u128>().ok()).and_then(|(w, f)| w.checked_add(f));
+    nano.ok_or_else(wrong)
+}
+
+/// `--fine-share`: a percentage above 0 and at most 100, as the elector stores a share: in units of 1/2^32,
+/// rounded down, at most 2^32 − 1.
+fn parse_share(text: &str) -> Result<u32> {
+    let percent: f64 = text.trim().trim_end_matches('%').parse().map_err(|_| anyhow::anyhow!("--fine-share: {text:?} is not a percentage, such as 10 or 0.5"))?;
+    ensure!(percent > 0.0 && percent <= 100.0, "--fine-share: a share above 0 and at most 100 percent");
+    Ok((percent / 100.0 * 4_294_967_296.0).floor().min(u32::MAX as f64) as u32)
+}
+
+/// `complaint simulate`'s report.
+fn simulated(view: &View, code: &UInt256, o: Outcome) -> Result<Vec<String>> {
+    let mut lines = vec![format!(
+        "Played on a copy of the elector (code {}) at {}, with stand-in keys at the set's indexes and weights. Nothing is sent.",
+        short(code),
+        utc(view.now)
+    )];
+    let mut row = |label: &str, text: String| lines.push(format!("  {label:<12} {text}"));
+    row("complaint", format!("against {}, election {}, its stake {} tokens", o.accused.to_hex_string(), o.election, tokens(o.stake)));
+    if let Some(c) = &o.complaint {
+        let asked = match (c.fine, c.fine_part) {
+            (amount, 0) => format!("{} tokens", tokens(amount)),
+            (0, part) => format!("{} of the stake", share(part)),
+            (amount, part) => format!("{} tokens and {} of the stake", tokens(amount), share(part)),
+        };
+        row("fine", format!("{asked}: {} tokens on the stake now", tokens(c.fine_on(o.stake))));
+    }
+    match (&o.filing, &o.complaint) {
+        (Some((_, sent)), Some(c)) => {
+            let check = if c.paid + simulate::RETURNED == *sent { "as complaint_storage_price gives it" } else { "NOT what complaint_storage_price gives" };
+            row("filing", format!("{} tokens sent; the elector accepts it, keeps {} tokens and hands the rest back, {check}", tokens(*sent), tokens(c.paid)));
+        }
+        (Some((answer, sent)), None) => row("filing", format!("{} tokens sent; the elector {} (0x{answer:08x})", tokens(*sent), answers::words(Some(*answer), None, false))),
+        (None, Some(c)) => row("filing", format!("filed {}; it cost {} tokens", utc(c.created_at), tokens(c.paid))),
+        (None, None) => {}
+    }
+    let (n, weight, total) = o.needed;
+    if o.complaint.is_some() {
+        let saves = match o.saves_votes {
+            Some(true) => "; the elector saves votes",
+            _ => "",
+        };
+        let verb = if o.passed.is_some() { "it passed with" } else { "it needs" };
+        row("votes", format!("{verb} the {n} heaviest of {} validators: {} of the weight{saves}", view.current.list.len(), percent(weight, total)));
+    }
+    if let Some(why) = &o.stopped {
+        row("stopped", why.clone());
+    }
+    if let (Some(p), Some(c)) = (&o.passed, &o.complaint) {
+        let formula = |measured: u128, expected: u128| if measured == expected { String::new() } else { format!(" (punish's formula: {} tokens)", tokens(expected)) };
+        let fine = c.fine_on(o.stake);
+        row("taken", format!("{} tokens from the stake{}", tokens(p.fine), formula(p.fine, fine)));
+        row("reward", format!("{} tokens, credited to the filer{}", tokens(p.reward), formula(p.reward, c.reward(fine))));
+        row("the rest", format!("{} tokens, which the elector keeps for later bonuses", tokens(p.rest)));
+        match &p.payout {
+            Some(pay) => row(
+                "payout",
+                format!(
+                    "at {}{}: {} tokens to -1:{}, the stake left with its share of the bonuses{}",
+                    if pay.planned { "about " } else { "" },
+                    utc(pay.at),
+                    tokens(pay.credited),
+                    pay.addr.to_hex_string(),
+                    if pay.credited == pay.expected { String::new() } else { format!(" (unfreeze's formula: {} tokens)", tokens(pay.expected)) }
+                ),
+            ),
+            None => row("payout", "not reached on the copy".into()),
+        }
+    }
+    Ok(lines)
 }
 
 /// ", the current set's" for the election whose set validates now.
@@ -343,6 +507,22 @@ mod tests {
     const ACCUSED: [u8; 32] = [3; 32];
     const FILER: [u8; 32] = [4; 32];
     const VSET: [u8; 32] = [8; 32];
+
+    #[test]
+    fn a_fine_reads_as_written() {
+        assert_eq!(parse_tokens("101").unwrap(), 101 * crate::EVER);
+        assert_eq!(parse_tokens("0.5").unwrap(), crate::EVER / 2);
+        assert_eq!(parse_tokens("1.000000001").unwrap(), crate::EVER + 1);
+        for wrong in ["", "-1", "1.0000000001", "1,000", "ten", "1e3"] {
+            assert!(parse_tokens(wrong).is_err(), "{wrong}");
+        }
+        assert_eq!(parse_share("50").unwrap(), 1 << 31);
+        assert_eq!(parse_share("100").unwrap(), u32::MAX);
+        assert_eq!(parse_share("10%").unwrap(), 429_496_729);
+        for wrong in ["0", "100.5", "-3", "x"] {
+            assert!(parse_share(wrong).is_err(), "{wrong}");
+        }
+    }
 
     #[test]
     fn tokens_read_as_numbers() {
@@ -449,8 +629,8 @@ mod tests {
         let shown = |description: ever_block::Cell| {
             let (data, hash, _) = storage_with(description, 50_000 * crate::EVER, 101 * crate::EVER, 0);
             let cfg = crate::emulate::tests::config_account();
-            let view = View { current: cfg.current_vset().unwrap(), next: None, cfg, storage: storage::read(&data).unwrap(), now: 1_000_300 };
-            show(&view, &chain, &hash.to_hex_string()).unwrap()
+            let view = View { current: cfg.current_vset().unwrap(), next: None, cfg, elector: Cell::default(), storage: storage::read(&data).unwrap(), now: 1_000_300 };
+            show(&view, &chain, &hash.to_hex_string(), None).unwrap()
         };
         let row = |lines: &[String], label: &str| lines.iter().find(|l| l.starts_with(&format!("  {label:<12} "))).cloned().unwrap_or_default();
         let other = shown(BuilderData::with_raw(vec![0xab, 0xcd, 0xef, 0x01], 32).unwrap().into_cell().unwrap());

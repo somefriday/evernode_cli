@@ -10,6 +10,7 @@ defined in [state.md](state.md).
 | bounce                | A transfer's flag: a destination with no contract, or one that refuses it, sends the value back minus fees. |
 | complaint             | A request to the elector to fine one validator's frozen stake. It passes with votes of more than 2/3 of the current set's weight. |
 | console               | ever-node's control tool, run inside the node container. evernode's only way to a node's chain data. |
+| copy of the elector   | The elector's account and the network's config, run by ever-node's executor on the host. Nothing reaches the chain. |
 | custodian             | One key holder of a Safe. A Safe has 1 to 31.                                            |
 | deployer              | The one-shot contract that creates a nominator contract and deletes itself.             |
 | DePool                | A staking contract that holds the stakes of many participants and bids for one validator. |
@@ -50,6 +51,7 @@ defined in [state.md](state.md).
 | share of blocks       | The blocks a validator should have made in an interval: its part of all blocks made, by TON's rule. |
 | stake fee             | The value a DePool asks with each instruction and partly returns.                        |
 | staking account       | The account whose balance a solo or nominator validator stakes: the Safe, or the contract. |
+| stand-in key          | A key that signs on a copy for one validator of the set, at its index and with its weight. |
 | state directory       | Where evernode keeps everything it owns. `/var/lib/ever-validator` by default.           |
 | stop check            | One start by cron of a scheduled stop's wait: about a minute of console readings.       |
 | storage owed          | What an account owes for storage since its last transaction. Its balance does not show it; the next transaction takes it. |

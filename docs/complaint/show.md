@@ -30,6 +30,7 @@ Reads the elector's storage through the GraphQL endpoint and prints one complain
 - The elector stores a complaint's description unchecked. Evidence in this tool's layout names an interval and the filer's counts (`claimed`). `show` counts the same blocks again (`recounted`, `the same` when they agree) and gives the verdict of its own count, as [complaint count](count.md) does.
 - A recount needs the config to hold the set of the complaint's election: the current set or the previous one.
 - Any other description is shown by its size and hash: it cannot be recounted.
+- `WARNING` says when the elector does not save votes, so that this complaint cannot pass, as for [complaint list](list.md).
 
 ## See also
 

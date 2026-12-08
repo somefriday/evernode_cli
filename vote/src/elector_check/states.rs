@@ -486,7 +486,7 @@ pub fn activate(sb: &mut Sandbox) -> Result<()> {
 /// A complaint against validator `target` in the suite's election.
 pub fn complaint_against(ctx: &Ctx, sb: &Sandbox, target: usize, fine: u128) -> Result<Cell> {
     let election = sb.storage()?.election()?.id;
-    messages::complaint(election, &ctx.validators[target].public, messages::description(0xA, 1)?, fine)
+    messages::complaint(election, &ctx.validators[target].public, messages::description(0xA, 1)?, fine, 0)
 }
 
 /// The fine every complaint of the suite asks for: twice what the same complaint costs, so above its price on

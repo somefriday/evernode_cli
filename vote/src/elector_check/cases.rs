@@ -177,11 +177,11 @@ pub fn cases() -> Vec<Case> {
         } },
         Case { name: "complaint: nested 128 cells deep", state: SetInstalled, input: |ctx, sb| {
             let election = sb.storage()?.election()?.id;
-            complaint(ctx, sb, messages::complaint(election, &ctx.validators[5].public, messages::description(0xA, 128)?, complaint_fine(ctx, sb)?)?)
+            complaint(ctx, sb, messages::complaint(election, &ctx.validators[5].public, messages::description(0xA, 128)?, complaint_fine(ctx, sb)?, 0)?)
         } },
         Case { name: "complaint: the election not found", state: SetInstalled, input: |ctx, sb| {
             let election = sb.storage()?.election()?.id + 1;
-            complaint(ctx, sb, messages::complaint(election, &ctx.validators[5].public, messages::description(0xA, 1)?, complaint_fine(ctx, sb)?)?)
+            complaint(ctx, sb, messages::complaint(election, &ctx.validators[5].public, messages::description(0xA, 1)?, complaint_fine(ctx, sb)?, 0)?)
         } },
         Case { name: "complaint: expired", state: SetInstalled, input: |ctx, sb| {
             sb.now = sb.storage()?.election()?.unfreeze_at;
@@ -198,7 +198,7 @@ pub fn cases() -> Vec<Case> {
         } },
         Case { name: "complaint: no such validator", state: SetInstalled, input: |ctx, sb| {
             let election = sb.storage()?.election()?.id;
-            complaint(ctx, sb, messages::complaint(election, &UInt256::from([0xcd; 32]), messages::description(0xA, 1)?, complaint_fine(ctx, sb)?)?)
+            complaint(ctx, sb, messages::complaint(election, &UInt256::from([0xcd; 32]), messages::description(0xA, 1)?, complaint_fine(ctx, sb)?, 0)?)
         } },
         Case { name: "complaint: the fine above the stake", state: SetInstalled, input: |ctx, sb| {
             complaint(ctx, sb, complaint_against(ctx, sb, 5, ctx.validators[5].stake + EVER)?)

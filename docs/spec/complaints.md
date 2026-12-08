@@ -1,7 +1,8 @@
 # Complaints
 
-How evernode reads complaints against validators and counts a validator's blocks. The work is
-the vote engine's (`vote/src/complaint/`); evernode's `complaint` group passes it the endpoint
+How evernode reads complaints against validators, counts a validator's blocks and plays a
+complaint on a copy of the elector. The work is the vote engine's (`vote/src/complaint/`);
+evernode's `complaint` group passes it the endpoint and compiles an elector folder
 (`evernode/complaints.py`).
 
 ## The elector's side
@@ -20,6 +21,11 @@ The facts the logic relies on, from TON's elector (`evernode/vendor/elector/cont
   eighth of it, at most eight times what filing cost. The elector keeps the rest in `grams`, of
   which each new validator set takes an eighth as bonuses.
 - The elector drops an election, with its complaints, when it pays its stakes out.
+- A vote is an internal message from any account, signed with the key param 34 holds at the vote's
+  index. It counts that entry's weight.
+- `complaint_storage_price` gives the amount to send: the price, plus 2^30 nanotokens (1.073741824
+  tokens) that the elector hands back. TON's current code refuses less. Mainnet's elector, TON's
+  code of 2020-04-27, refuses more, and never saves a vote, so no complaint can pass on it.
 
 ## List and show complaints
 
@@ -46,6 +52,8 @@ Commands: [`complaint list`](../complaint/list.md), [`complaint show`](../compla
 7. `show` recounts a description in the evidence layout (below) over its pinned blocks, in the round
    of the set whose hash the election holds (`vset_hash`), and judges its own count. Any other
    description it shows by size and hash.
+8. Both warn when the elector does not save votes: steps 1 to 3 of the simulation below, on a
+   complaint against the largest stake of the newest election.
 
 ## Count a validator's blocks
 
@@ -97,3 +105,35 @@ last_hash:bits256 mc_made:uint32 mc_total:uint32 shard_made:uint32 shard_total:u
 interval to its first and last masterchain blocks, so every recount covers the same blocks, and
 carries the filer's counts: the accused's blocks and all blocks, on each chain. A recount whose
 pinned blocks have other hashes on the chain, or do not bound the interval, is refused.
+
+## Simulate a complaint
+
+Command: [`complaint simulate`](../complaint/simulate.md). Code: in the engine,
+`complaint::simulate::copy` and `complaint::simulate::play`; evernode compiles an `--elector-code`
+folder first (`voting.compiled_elector_code`).
+
+**Requires**
+
+- For a new complaint: the accused's key among the frozen stakes of an election, and a fine:
+  `--fine`, `--fine-share`, or both. For a filed one: its hash.
+
+**Logic**
+
+1. The copy: the elector's account and the config's params, read through the endpoint, run by
+   ever-node's executor at the current time. With `--elector-code`, the copy installs the code by an
+   `upgrade_code` message from the config contract, with an empty cell for the upgrade hook, as a
+   proposal from `vote propose --elector-code` does by default. A code the copy does not take stops it.
+2. A new complaint is filed from `-1:7777…` with exactly what `complaint_storage_price` asks, and a
+   description of 800 bits in one cell: the evidence's size.
+3. The copy's param 34 gets a stand-in key at each index, with the same weight and ADNL address. The
+   heaviest stand-in votes twice. A second vote answered "voted already" means the elector saves
+   votes; any other answer means it does not, and the play stops there.
+4. The others vote, heaviest first, until the elector accepts the complaint. That must come at the
+   vote the weights call for: more than `muldiv(total, 2, 3)`.
+5. The fine, the reward and the rest are read from the storage before and after: the stake, the
+   filer's credit and `grams`.
+6. The payout: if the election's set validates now, the copy's clock moves to the set's planned end.
+   The copy's param 34 is a set the elector did not elect, so a tick retires that set. The
+   clock then moves to the election's payout, and ticks run, 8 at most, until the elector releases
+   the election. The accused's credit grows by its payout, which is compared with
+   `unfreeze_with_bonuses`: the stake left plus its share of the bonuses.

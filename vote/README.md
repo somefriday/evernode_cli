@@ -101,6 +101,7 @@ $B follow   --net NET --proposal H [--dry-run]   # one pass for evernode's sched
 $B complaint --net NET list                # the complaints of every election whose stakes the elector holds
 $B complaint --net NET show HASH           # one complaint: the accused, the fine, the reward, the votes, its evidence recounted
 $B complaint --net NET count --validator KEY --from TIME --to TIME   # a validator's blocks against its share, and TON's verdict
+$B complaint --net NET simulate --validator KEY --fine-share 10   # a complaint played to its end on a copy of the elector
 $B dictator-ping --net NET [--keys K] [--expect accepted|rejected]   # does a key still command the config? (or: not delivered)
 $B dictator-set  --net NET --param N --value-json|--value-boc   # while a dictator exists: set a param directly
 $B wrap-code     --net NET [--elector]     # code that behaves like the current config code, with another hash
@@ -409,7 +410,7 @@ those four options and names `evernode vote`. Run directly, its help lists them.
 | `node.rs`, `control.rs` | the net file, signers (key ring or control server), the native control client |
 | `report.rs` | `status`, plans, `simulate`, `dictator-ping`, `dictator-set` |
 | `elector_check/` | `review-elector` (`mod.rs`): the elector code's proposal simulated locally with `Change::plan` and compared with a hash; the current elector, read through a listed node's console (`exec`) or the endpoint and trusted as it is; then the test suite ([elector_testing_rules.md](elector_testing_rules.md)), on `elector/`: the states made from genesis (`states.rs`), the cases (`cases.rs`), the scenarios of several steps run from genesis on each code (`scenarios.rs`), the safety rules checked after each of their transactions (`rules.rs`), the candidate's instructions listed and those nothing ran checked against ever-vm (`coverage.rs`), the table and the changed cases in words (`report.rs`) |
-| `complaint/` | `complaint list`, `show` and `count` (`mod.rs`): the elector's storage read through the endpoint, each complaint's fine, reward and votes in the current set; a validator's blocks counted by the endpoint over an interval, and the evidence's layout (`count.rs`); TON's rule and the exact shard share (`rule.rs`) |
+| `complaint/` | `complaint list`, `show` and `count` (`mod.rs`): the elector's storage read through the endpoint, each complaint's fine, reward and votes in the current set; a validator's blocks counted by the endpoint over an interval, and the evidence's layout (`count.rs`); TON's rule and the exact shard share (`rule.rs`); a complaint played on a copy of the elector with stand-in keys, and whether the elector saves votes (`simulate.rs`) |
 | `elector/` | TON's FunC elector, as Everscale mainnet runs it: the elector alone under ever-node's executor (`sandbox.rs`), the messages it takes (`messages.rs`), its storage read into numbers (`storage.rs`), its answers in words (`answers.rs`) |
 | `burn.rs` | the burn key |
 
@@ -425,5 +426,7 @@ kind of wallet, add a `Kind` with its transfer; the rest of the tool only calls 
 - EverWallet, deployed by its first message;
 - the bundled elector (`tests/fixtures/elector-2dfaa64c.boc`), in the elector suite's own tests: the case names,
   the comparison, the rules and the report's words.
+- the bundled elector and mainnet's (`tests/fixtures/elector-3f9e354f.boc`), in the complaint tests: a complaint
+  played to its payout on the bundled code, and refused its votes on mainnet's.
 
 Two more derive keys from seed phrases (ever-cli's results) and read inline wallets.
