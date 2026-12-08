@@ -22,6 +22,10 @@ const INDEXING_LAG: Duration = Duration::from_secs(3);
 const MAX_LAG: Duration = Duration::from_secs(60);
 /// An internal message between masterchain accounts executes in the next block or two.
 const DELIVERY: Duration = Duration::from_secs(60);
+/// A busy or failing server (429, 502, 503, 504) is asked again after these waits in seconds, then reported.
+const BUSY_WAITS: [u64; 4] = [2, 4, 8, 16];
+/// The longest wait a server's own `Retry-After` gets, in seconds.
+const MAX_WAIT: u64 = 60;
 
 pub struct Graphql {
     url: String,
@@ -79,15 +83,23 @@ impl Graphql {
 
     fn query(&self, query: &str, variables: serde_json::Value) -> Result<serde_json::Value> {
         let body = serde_json::json!({ "query": query, "variables": variables });
-        let mut attempts = 0;
+        let (mut dropped, mut busy) = (0, 0);
         let response: serde_json::Value = loop {
-            // reqwest's errors name the URL, and an endpoint's URL may hold a project key
-            match self.http.post(&self.url).json(&body).send().and_then(|r| r.error_for_status()) {
-                Ok(r) => break r.json().map_err(reqwest::Error::without_url)?,
-                // the first request on a keep-alive connection the server has just closed fails; every
-                // request here can be repeated (a message is identified by its hash)
-                Err(e) if attempts < 2 && e.is_request() => {
-                    attempts += 1;
+            // reqwest's errors name the URL, and an endpoint's URL may hold a project key; every request here can
+            // be repeated (a message is identified by its hash)
+            match self.http.post(&self.url).json(&body).send() {
+                Ok(r) => {
+                    let retry_after = r.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok());
+                    if let Some(wait) = busy_wait(r.status().as_u16(), retry_after, busy) {
+                        busy += 1;
+                        sleep(wait);
+                        continue;
+                    }
+                    break r.error_for_status().and_then(|r| r.json()).map_err(reqwest::Error::without_url)?;
+                }
+                // the first request on a keep-alive connection the server has just closed fails
+                Err(e) if dropped < 2 && e.is_request() => {
+                    dropped += 1;
                     sleep(Duration::from_secs(1));
                 }
                 Err(e) => return Err(e.without_url().into()),
@@ -608,6 +620,17 @@ fn out_message(m: &serde_json::Value) -> Result<OutMessage> {
     })
 }
 
+/// The wait before asking again a server that answered `status`, after `tried` waits: its own `Retry-After` in
+/// seconds, a minute at most, or the next of [`BUSY_WAITS`]; `None` to report the answer.
+fn busy_wait(status: u16, retry_after: Option<&str>, tried: usize) -> Option<Duration> {
+    if !matches!(status, 429 | 502 | 503 | 504) {
+        return None;
+    }
+    let next = *BUSY_WAITS.get(tried)?;
+    let asked = retry_after.and_then(|s| s.trim().parse::<u64>().ok());
+    Some(Duration::from_secs(asked.map_or(next, |s| s.min(MAX_WAIT))))
+}
+
 fn last_trans_lt(account: &Cell) -> Result<u64> {
     Ok(account.parse::<OptionalAccount>()?.0.map(|a| a.last_trans_lt).unwrap_or(0))
 }
@@ -624,6 +647,62 @@ mod tests {
         assert!(past_expiry(expire, expire + INDEXING_GRACE + 1, late).unwrap(), "the endpoint holds a later block");
         let too_late = (expire + INDEXING_GRACE) as u64 + MAX_LAG.as_secs() + 1;
         assert!(past_expiry(expire, expire + 5, too_late).is_err(), "a lagging endpoint never yields unexecuted");
+    }
+
+    /// An endpoint that gives each request the next of `answers`, as status, header lines and body, on a
+    /// connection of its own; it returns how many it answered.
+    fn endpoint(answers: Vec<(u16, &'static str, &'static str)>) -> (String, std::thread::JoinHandle<usize>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/graphql", listener.local_addr().unwrap());
+        let answering = std::thread::spawn(move || {
+            for (status, headers, body) in &answers {
+                let mut reader = BufReader::new(listener.accept().unwrap().0);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                let mut stream = reader.into_inner();
+                let head = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n", body.len());
+                stream.write_all(format!("{head}{body}").as_bytes()).unwrap();
+            }
+            answers.len()
+        });
+        (url, answering)
+    }
+
+    #[test]
+    fn a_busy_endpoint_is_asked_again() {
+        let (url, answered) = endpoint(vec![(429, "Retry-After: 0\r\n", ""), (503, "Retry-After: 0\r\n", ""), (200, "", r#"{"data":{"x":1}}"#)]);
+        let data = Graphql::new(&url).unwrap().query("{ x }", serde_json::json!({})).unwrap();
+        assert_eq!(data["x"], 1);
+        assert_eq!(answered.join().unwrap(), 3);
+        // still busy after four waits: reported, without the endpoint's address
+        let (url, answered) = endpoint(vec![(504, "Retry-After: 0\r\n", ""); 5]);
+        let error = format!("{:#}", Graphql::new(&url).unwrap().query("{ x }", serde_json::json!({})).unwrap_err());
+        assert!(error.contains("504") && !error.contains("127.0.0.1"), "{error}");
+        assert_eq!(answered.join().unwrap(), 5);
+    }
+
+    #[test]
+    fn the_waits_double_or_follow_the_server() {
+        let secs = |s| Some(Duration::from_secs(s));
+        assert_eq!(busy_wait(503, None, 0), secs(2));
+        assert_eq!(busy_wait(429, None, 3), secs(16));
+        assert_eq!(busy_wait(429, None, 4), None);
+        assert_eq!(busy_wait(429, Some("5"), 0), secs(5));
+        assert_eq!(busy_wait(502, Some("3600"), 0), secs(60));
+        assert_eq!(busy_wait(503, Some("Wed, 09 Dec 2026 07:28:00 GMT"), 1), secs(4));
+        assert_eq!(busy_wait(500, None, 0), None);
+        assert_eq!(busy_wait(400, None, 0), None);
     }
 
     #[test]
