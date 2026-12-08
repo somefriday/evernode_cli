@@ -15,8 +15,8 @@ candidate    PASS     bundled elector compiles to code 2dfaa64c33cb…
 proposal     PASS     proposal hash matches local proposal simulation with bundled elector
 baseline     PASS     current elector read from validator01's node: code 3f9e354f7c39…
 instructions PASS     ever-vm knows all 2,223 instructions of the bundled elector; the cases ran 2,174 of them, 128 kinds
-safety rules PASS     5 rules held in 97 cases and at every step of 10 scenarios (current elector: 5 held)
-tests        CHANGED  107 cases against the current elector: 96 the same, 11 changed
+safety rules PASS     5 rules held in 97 cases and at every step of 11 scenarios (current elector: 5 held)
+tests        CHANGED  108 cases against the current elector: 96 the same, 12 changed
 
              METHOD           CASES  SAME  CHANGED  RESULT  STORAGE  MESSAGES  GAS
              any message          4     4        -       -        -         -  same
@@ -31,7 +31,7 @@ tests        CHANGED  107 cases against the current elector: 96 the same, 11 cha
              tick                16    16        -       -        -         -  -75..+200
              getters             24    24        -       -        -         -  same
              lifecycle            2     1        1       -        1         1  +700..+19895
-             after upgrade        3     2        1       -        1         1  +100..+11944
+             after upgrade        4     2        2       -        2         1  +100..+11944
 
              CHANGED CASES
              complaint: 1 nanotoken under its price
@@ -56,7 +56,7 @@ tests        CHANGED  107 cases against the current elector: 96 the same, 11 cha
                      storage   past_elections differs
 ```
 
-The example shows 4 of the 11 changed blocks. All 11 are TON's complaint fix (TON commit `040df63`), the only
+The example shows 4 of the 12 changed blocks. All 12 are TON's complaint fix (TON commit `040df63`), the only
 difference between mainnet's elector and the bundled one: the complaint's price is checked the right way round,
 and votes are saved, so that the votes of several validators add up to a fine.
 
@@ -65,7 +65,7 @@ and votes are saved, so that the votes of several validators add up to a fine.
 Compiles the elector, builds the proposal for its code locally as `vote propose` would, and compares that
 proposal's hash with the one given. Then reads the elector the network runs now, from the node's own state or
 through the endpoint, and runs the elector test suite, each case on the current elector and on the candidate:
-97 cases over every message the elector takes, its tick and its getters, and 10 scenarios of several steps, such
+97 cases over every message the elector takes, its tick and its getters, and 11 scenarios of several steps, such
 as three validators' votes adding up, an election to its last recovered stake, and an upgrade in between. After
 each case's transaction and every transaction of a scenario it checks 5 safety rules on both electors. Prints
 one line per check, then a table of the cases by method and what each changed case does differently.

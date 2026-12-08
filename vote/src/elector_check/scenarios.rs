@@ -306,6 +306,14 @@ pub fn scenarios() -> Vec<Scenario> {
             r.upgrade()?;
             three_votes(r)
         } },
+        Scenario { name: "after upgrade: a complaint voted on before and after it", script: |r| {
+            r.election()?;
+            r.complain()?;
+            r.vote(0, "validator 0 votes before the upgrade, 30% of the weight")?;
+            r.upgrade()?;
+            r.vote(1, "validator 1 votes after it")?;
+            r.vote(2, "validator 2 votes after it")
+        } },
     ]
 }
 
