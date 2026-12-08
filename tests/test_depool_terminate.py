@@ -65,10 +65,10 @@ class DepoolTerminateTests(unittest.TestCase):
         (self.keys / "depool.keys.json").write_text("{}")
 
     def run_terminate(self, *flags, config=None, states=(), bidding=False, tty_answer=None, status="Active",
-                      proxies=None, now=ROUND_END - 1000, frozen=()):
+                      proxies=None, now=ROUND_END - 1000, held=None):
         """Run depool terminate; READS are what read_depool_state answers, in order (an exception
-        stands for a DePool that cannot be read); FROZEN is the elector's list of the elections whose
-        stakes it holds, or the error that reading it raises. Returns (exit code, output, sent mocks)."""
+        stands for a DePool that cannot be read); HELD is the DePool's ended round whose stake the
+        elector still holds, as read_depool_held_round answers, or the error it raises. Returns (exit code, output, sent mocks)."""
         store = MagicMock()
         store.node_directory.side_effect = lambda name: self.tmp / "nodes" / name
         store.load_node_config.return_value = config or depool_node()
@@ -84,9 +84,8 @@ class DepoolTerminateTests(unittest.TestCase):
             patch("evernode.scripts.tick_depool", return_value={"transaction_id": "7"}) as tick,
             patch("evernode.wallets.fund_proxies", side_effect=proxies) as fund,
             patch("evernode.nodes.fetch_chain_parameter", side_effect=lambda config, number: {15: TIMING, 34: SET}[number]),
-            patch("evernode.scripts.read_elector_past_elections",
-                  **({"side_effect": frozen} if isinstance(frozen, Exception) else {"return_value": list(frozen)})),
-            patch("evernode.nodes.validator_set_starts", return_value={"previous": ENDED, "current": SET["utime_since"]}),
+            patch("evernode.scripts.read_depool_held_round",
+                  **({"side_effect": held} if isinstance(held, Exception) else {"return_value": held})) as asked_held,
             patch("evernode.wallets.time.time", return_value=now),
             patch("evernode.wallets.time.sleep"),
             patch("evernode.ui.sys.stdin") as stdin,
@@ -96,7 +95,7 @@ class DepoolTerminateTests(unittest.TestCase):
         ):
             stdin.isatty.return_value = tty_answer is not None
             code = cli.main(["depool", "terminate", "-n", "validator01", *flags])
-        self.asked, self.stdout = asked, output.getvalue()
+        self.asked, self.stdout, self.held = asked, output.getvalue(), asked_held
         self.saved = store.save_node_config.call_args.args[0] if store.save_node_config.called else None
         return code, output.getvalue() + errors.getvalue(), terminator, tick, fund
 
@@ -190,53 +189,45 @@ class DepoolTerminateTests(unittest.TestCase):
 
     def test_nothing_is_sent_while_the_elector_holds_the_stake_of_a_round_that_ended(self):
         waiting = [(4, 6, 40000000000000, ENDED)]
-        frozen = [{"id": ENDED, "unfreeze_at": RELEASE}, {"id": SET["utime_since"], "unfreeze_at": ROUND_END + 600}]
         refused = ("Nothing is sent to validator01's DePool now: the elector holds the stake of the round that started "
-                   "2026-12-08 00:20:00Z until 2026-12-08 00:52:14Z. A tick before the elector releases it can make "
-                   "the DePool count that stake as lost. Run evernode depool terminate -n validator01 again at ")
+                   "2026-12-08 00:20:00Z until 2026-12-08 00:52:14Z, and the DePool is ticked once it releases it. "
+                   "Run evernode depool terminate -n validator01 again at ")
         # at the time the elections and the hold time alone would name, whether it is open or closed
         for closed in (False, True):
             with self.subTest(closed=closed):
                 code, out, terminator, tick, fund = self.run_terminate(
-                    "--yes", states=[state(closed, waiting)] * 2, frozen=frozen, now=WINDOW)
+                    "--yes", states=[state(closed, waiting)] * 2, held=(ENDED, RELEASE), now=WINDOW)
                 self.assertEqual(code, 1)
                 self.assertIn(refused + "2026-12-08 00:54:14Z", out)
                 terminator.assert_not_called()
                 fund.assert_not_called()
                 tick.assert_not_called()
+                # the kit's rule judges the rounds read from the DePool
+                self.assertEqual(self.held.call_args.args[2], state(closed, waiting)["rounds"])
         # refused before the question
-        code, out, _, tick, _ = self.run_terminate(states=[state(True, waiting)], frozen=frozen, now=WINDOW, tty_answer="y")
+        code, out, _, tick, _ = self.run_terminate(states=[state(True, waiting)], held=(ENDED, RELEASE), now=WINDOW,
+                                                   tty_answer="y")
         self.assertEqual(code, 1)
         self.assertIn(refused, out)
         self.asked.assert_not_called()
         tick.assert_not_called()
         # the time has passed but the elector still lists the round: 2 minutes from now
         code, out, _, tick, _ = self.run_terminate(
-            "--yes", states=[state(True, waiting)] * 2, frozen=frozen, now=RELEASE + 6)
+            "--yes", states=[state(True, waiting)] * 2, held=(ENDED, RELEASE), now=RELEASE + 6)
         self.assertEqual(code, 1)
         self.assertIn(refused + "2026-12-08 00:54:20Z", out)
         tick.assert_not_called()
 
-    def test_a_round_the_elector_released_or_one_that_has_not_ended_gets_its_tick(self):
-        current = {"id": SET["utime_since"], "unfreeze_at": ROUND_END + 600}
-        cases = {
-            "released: the elector lists the round no more": ([(4, 6, 40000000000000, ENDED)], [current]),
-            "validating in the current set": ([(4, 6, 40000000000000, SET["utime_since"])], [current]),
-            "lost its election, so the elector holds nothing of it": (
-                [(4, 6, 40000000000000, ENDED, 6)], [{"id": ENDED, "unfreeze_at": RELEASE}, current]),
-            "completed": ([(4, 9, 40000000000000, ENDED)], [{"id": ENDED, "unfreeze_at": RELEASE}, current]),
-        }
-        for label, (rounds, frozen) in cases.items():
-            with self.subTest(label):
-                code, out, _, tick, _ = self.run_terminate(
-                    "--yes", states=[state(True, rounds)] * 3, frozen=frozen, now=WINDOW)
-                self.assertEqual(code, 0, out)
-                tick.assert_called_once()
+    def test_a_depool_whose_rounds_the_elector_has_released_gets_its_tick(self):
+        code, out, _, tick, _ = self.run_terminate(
+            "--yes", states=[state(True, [(4, 6, 40000000000000, ENDED)])] * 3, now=WINDOW)
+        self.assertEqual(code, 0, out)
+        tick.assert_called_once()
 
     def test_an_elector_that_cannot_be_read_stops_it_before_anything_is_sent(self):
         code, out, terminator, tick, _ = self.run_terminate(
             "--yes", states=[state(False, [(4, 6, 40000000000000, ENDED)])] * 2,
-            frozen=process.OperationError("Could not read the elector's past elections"))
+            held=process.OperationError("Could not read the elector's past elections"))
         self.assertEqual(code, 1)
         self.assertIn("Could not read the elector's past elections", out)
         terminator.assert_not_called()

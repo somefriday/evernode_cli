@@ -925,6 +925,78 @@ function Get_DP_Rounds() {
     echo "${Result}"
 }
 #=================================================
+# The elections whose stakes the elector still holds, each with the time it
+# unfreezes them: {"past_elections":[{"id":ID,"unfreeze_at":TIME},...]}. An
+# election's id is the start of the set it elected. The elector sets the time
+# itself, when it sees that set retire, so only its own list says when a stake
+# is free. It lists them in pairs.
+function Get_Elector_Past_Elections() {
+    local result elector type answer past
+    if ! result=$(Get_Current_Elector_Type);then
+        log_error_stack "Cannot read the elector"
+        return 1
+    fi
+    read -r elector type <<< "$result"
+    if [[ $type != "fift" ]];then
+        log_error_stack "Unknown elector type ${type}"
+        return 1
+    fi
+    if ! answer=$($CALL_CLI runget --boc "${INPL_ELECTIONS_WORK_DIR}/${elector##*:}.boc" past_elections_list 2>&1);then
+        log_error_stack "The elector did not list its past elections"
+        return 1
+    fi
+    past=$(grep "Result:" <<< "$answer" | sed 's/^Result: //' | jq -c '
+        def pairs: if . == null then empty else .[0], (.[1] | pairs) end;
+        [.[0] | pairs | {id: .[0], unfreeze_at: .[1]}]') || past=""
+    if [[ -z $past ]];then
+        log_error_stack "The elector's past elections could not be read"
+        return 1
+    fi
+    jq -cn --argjson past "$past" '{past_elections: $past}'
+}
+#=================================================
+# The DePool's round that has ended while the elector still holds its stake: a
+# round that waits for its stake (step 4 or 6, no completion reason), elected
+# for a set that is neither the current nor the next one, whose election the
+# elector still lists. Nothing ticks the DePool until the elector has released
+# it (ELECT-10, SETUP-10).
+# Input: the DePool's rounds, as Get_DP_Rounds gives them
+# Output: "ELECTION_ID UNFREEZE_AT" of the one released last, or an empty line.
+#   Status 1 when the elector or the current set cannot be read.
+function DP_Held_Ended_Round() {
+    local rounds_json="$1" past p34 p36 current next id at elected step reason result="" latest=-1
+    past="$(Get_Elector_Past_Elections)" || return 1
+    if $FORCE_USE_DAPP ;then
+        p34="$($CALL_CLI -j getconfig 34)" || return 1
+        p36="$($CALL_CLI -j getconfig 36 2>/dev/null)" || p36="{}"
+    else
+        p34="$($CALL_CONS -jc "getconfig 34")" || return 1
+        p36="$($CALL_CONS -jc "getconfig 36" 2>/dev/null)" || p36="{}"
+    fi
+    current=$(( $(jq -r '.p34.utime_since // 0' <<< "$p34") ))
+    next=$(( $(jq -r '.p36.utime_since // 0' <<< "$p36" 2>/dev/null || echo 0) ))
+    if [[ $current -eq 0 ]];then
+        log_error_stack "Cannot read the current validator set"
+        return 1
+    fi
+    declare -A held=()
+    while read -r id at; do
+        held[$((id))]=$((at))
+    done < <(jq -r '.past_elections[] | "\(.id // 0) \(.unfreeze_at // 0)"' <<< "$past")
+    while read -r elected step reason; do
+        elected=$((elected)); step=$((step)); reason=$((reason))
+        [[ $step -eq 4 || $step -eq 6 ]] || continue
+        [[ $reason -eq 0 ]] || continue
+        [[ $elected -ne $current && $elected -ne $next ]] || continue
+        [[ -n ${held[$elected]:-} ]] || continue
+        if [[ ${held[$elected]} -gt $latest ]];then
+            latest=${held[$elected]}
+            result="$elected $latest"
+        fi
+    done < <(jq -r '[.rounds[]] | .[] | "\(.supposedElectedAt // 0) \(.step // 0) \(.completionReason // 0)"' <<< "$rounds_json")
+    echo "$result"
+}
+#=================================================
 # echo "$(Rounds_Sorting_by_ID "$Curr_Rounds_Info")"
 # Input 
 #   "rounds_in_json"

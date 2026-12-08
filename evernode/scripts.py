@@ -724,29 +724,21 @@ source ./env.sh
 source ./functions.shinc
 """
 
-# The elections whose stakes the elector still holds, each with the time it unfreezes them. The
-# elector sets that time itself, when it sees the set retire, so only its own list says when a
-# stake is free. The elector lists them in pairs.
-ELECTOR_PAST_ELECTIONS = KIT_PRELUDE + r"""
-result=$(Get_Current_Elector_Type) || { echoerr "###-ERROR: could not read the elector."; exit 1; }
-read -r elector type <<< "$result"
-boc="${INPL_ELECTIONS_WORK_DIR}/${elector##*:}.boc"
-case $type in
-    fift)
-        answer=$($CALL_CLI runget --boc "$boc" past_elections_list 2>&1) \
-            || { echoerr "###-ERROR: the elector did not list its past elections."; exit 1; }
-        past=$(grep "Result:" <<< "$answer" | sed 's/^Result: //' | jq -c '
-            def pairs: if . == null then empty else .[0], (.[1] | pairs) end;
-            [.[0] | pairs | {id: .[0], unfreeze_at: .[1]}]')
-        ;;
-    *)
-        echoerr "###-ERROR: unknown elector type ${type}"
-        exit 1
-        ;;
-esac
-[[ -n $past ]] || { echoerr "###-ERROR: the elector's past elections could not be read."; exit 1; }
-jq -cn --argjson past "$past" '{past_elections: $past}'
+# The elections whose stakes the elector still holds, each with the time it unfreezes them: the
+# kit's Get_Elector_Past_Elections, which the election runs use as well.
+ELECTOR_PAST_ELECTIONS = KIT_PRELUDE + "Get_Elector_Past_Elections\n"
+
+# The DePool's round that has ended while the elector still holds its stake: the kit's
+# DP_Held_Ended_Round, which the election runs use before they tick a DePool.
+DEPOOL_HELD_ROUND = KIT_PRELUDE + r"""
+held=$(DP_Held_Ended_Round "$EVERNODE_ROUNDS")
+echo "held: ${held}"
 """
+
+
+def _number(value):
+    text = str(value)
+    return int(text, 16) if text.startswith("0x") else int(text)
 
 
 def read_elector_past_elections(store, config, timeout=300):
@@ -756,16 +748,26 @@ def read_elector_past_elections(store, config, timeout=300):
     result = process.execute_command(
         ["bash", "-c", ELECTOR_PAST_ELECTIONS], cwd=scripts_dir, env=os.environ.copy(), timeout=timeout
     )
-
-    def number(value):
-        text = str(value)
-        return int(text, 16) if text.startswith("0x") else int(text)
-
     try:
         listed = json.loads(result.stdout.strip().splitlines()[-1])["past_elections"]
-        return [{"id": number(item["id"]), "unfreeze_at": number(item["unfreeze_at"])} for item in listed]
+        return [{"id": _number(item["id"]), "unfreeze_at": _number(item["unfreeze_at"])} for item in listed]
     except (IndexError, KeyError, TypeError, ValueError) as exc:
         raise process.OperationError("Could not read the elector's past elections") from exc
+
+
+def read_depool_held_round(store, config, rounds, timeout=300):
+    """The DePool's ended round whose stake the elector still holds, as (the start of the set it was
+    elected for, when the elector releases it), or None. ROUNDS are the DePool's rounds as
+    read_depool_state gives them. Refused when the elector or the current set cannot be read."""
+    scripts_dir = _import_verification_context(store, config)
+    env = dict(os.environ, EVERNODE_ROUNDS=json.dumps({"rounds": list(rounds)}))
+    result = process.execute_command(["bash", "-c", DEPOOL_HELD_ROUND], cwd=scripts_dir, env=env, timeout=timeout)
+    try:
+        line = [line for line in result.stdout.splitlines() if line.startswith("held:")][-1]
+        words = line.removeprefix("held:").split()
+        return (_number(words[0]), _number(words[1])) if words else None
+    except (IndexError, ValueError) as exc:
+        raise process.OperationError("Could not read which DePool round the elector still holds") from exc
 
 
 # The kit's search answers with an exit code; each one is a different state.

@@ -56,6 +56,7 @@ comments, tests and bug reports refer to it by that id. The format is in [rules.
 | [ELECT-7](#elect-7)   | A proxy is funded before it can freeze.                               |
 | [ELECT-8](#elect-8)   | No stake moves to or from the elector while a proxy is not active.    |
 | [ELECT-9](#elect-9)   | No recovery or bid while the contract's hot wallet is not this Safe.  |
+| [ELECT-10](#elect-10) | No DePool tick while the elector holds an ended round's stake.        |
 | [VOTE-1](#vote-1)     | Managed nodes vote only through `vote join`.                          |
 | [VOTE-2](#vote-2)     | A payment is asked about first.                                       |
 | [VOTE-3](#vote-3)     | One vote pass at a time.                                              |
@@ -537,14 +538,12 @@ them in 0.6.31 ([SETUP-8](#setup-8)). The rule is kept below as it stood.
   next one, and the elector's list of past elections still holds that election. The refusal names
   the elector's release time and when to run again. An elector that cannot be read refuses the
   command.
-- **Why.** The DePool asks a round's stake back a minute after its own estimate of the hold time,
-  counted from the new set's start. The elector counts the hold time from the block in which it
-  sees the new set, which can come more than a minute later. Asked in between, the elector answers
-  that it owes nothing, and the DePool takes that for a fine and counts the stake as lost, while
-  the tokens stay with the elector. The close makes the DePool tick itself, so it waits as well.
+- **Why.** The close makes the DePool tick itself, and a tick waits for the elector's release as
+  in the election runs ([ELECT-10](#elect-10)).
 - **Enforced by.** `wallets._require_released`, called by `wallets.review_depool_terminate` and
-  `wallets.depool_terminate`.
-- **Checked by.** `tests/test_depool_terminate.py`.
+  `wallets.depool_terminate`, through the kit's `DP_Held_Ended_Round`
+  (`scripts.read_depool_held_round`).
+- **Checked by.** `tests/test_depool_terminate.py`, `tests/test_depool_release.py`.
 
 ## Operations from the Safe
 
@@ -853,6 +852,21 @@ tick, and nothing reaches the elector.
   `prepare_elections.sh` and `take_part_in_elections.sh`; the state is read as
   `nominator verify` reads it.
 - **Checked by.** `tests/test_nominator.py`.
+
+### ELECT-10
+
+**No DePool tick while the elector holds an ended round's stake.**
+
+- **Rule.** Before preparation ticks a DePool, it asks the kit's `DP_Held_Ended_Round` whether a
+  round of the DePool that waits for its stake (step 4 or 6, no completion reason) was elected for
+  a set that is neither the current nor the next one while the elector still lists that election.
+  If so, nothing is sent and preparation ends with status 1: a later run ticks once the elector
+  has released it. An elector or a current set that cannot be read also ends it with status 1.
+- **Why.** The elector pays a round's stake back only once it has released it, at the time its own
+  list of past elections gives.
+- **Enforced by.** `DP_Held_Ended_Round` in `functions.shinc`, called by `prepare_elections.sh`; the
+  elector's list is read by `Get_Elector_Past_Elections`, which evernode's own reads use as well.
+- **Checked by.** `tests/test_depool_release.py`.
 
 ## Votes
 

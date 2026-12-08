@@ -1182,43 +1182,23 @@ def _rounds_holding(state):
     return held
 
 
-# The DePool asks a round's stake back a minute after its own estimate of the hold time, which it
-# counts from the new set's start (DePool.sol updateRound2). The elector counts the hold time from
-# the block in which it sees the new set, and that block can come later. Asked in between, the
-# elector answers that it owes nothing, and the DePool takes that for a fine and counts the stake
-# as lost (onFailToRecoverStake). A tick starts that request, and so does the close, which makes
-# the DePool tick itself.
-ASKED_BACK = (4, 6)  # waiting for validation to start, waiting for the unfreeze
-
-
 def _require_released(store, config, state):
-    """Refuse while the elector still holds the stake of a round of this DePool that has ended."""
-    from . import nodes  # as in next_terminate_run
-
-    def number(value):
-        return int(str(value or 0), 0)
+    """Refuse while the elector still holds the stake of a round of this DePool that has ended: the
+    close and the tick wait for its release, as the election runs' ticks do (the kit's
+    DP_Held_Ended_Round)."""
 
     def stamp(at):
         return time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(at))
 
-    held = {item["id"]: item["unfreeze_at"] for item in scripts.read_elector_past_elections(store, config)}
-    starts = nodes.validator_set_starts(config)
-    # A round of the current or the next set has not ended: the DePool does not ask for it yet.
-    running = {starts.get("current"), starts.get("next")}
-    ended = [
-        number(item.get("supposedElectedAt")) for item in state.get("rounds") or []
-        if number(item.get("step")) in ASKED_BACK and not number(item.get("completionReason"))
-    ]
-    ended = [elected for elected in ended if elected in held and elected not in running]
-    if not ended:
+    held = scripts.read_depool_held_round(store, config, state.get("rounds") or [])
+    if held is None:
         return
-    last = max(ended, key=held.get)
+    elected, unfreeze_at = held
     name = config["name"]
     raise process.OperationError(
         f"Nothing is sent to {name}'s DePool now: the elector holds the stake of the round that started "
-        f"{stamp(last)} until {stamp(held[last])}. A tick before the elector releases it can make the DePool "
-        f"count that stake as lost. Run evernode depool terminate -n {name} again at "
-        f"{stamp(max(held[last], time.time()) + TERMINATE_MARGIN)}"
+        f"{stamp(elected)} until {stamp(unfreeze_at)}, and the DePool is ticked once it releases it. "
+        f"Run evernode depool terminate -n {name} again at {stamp(max(unfreeze_at, time.time()) + TERMINATE_MARGIN)}"
     )
 
 

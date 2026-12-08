@@ -658,6 +658,20 @@ if [[ $elections_id -eq $Curr_DP_Elec_ID ]];then
 fi
 
 #=================================================
+# The tick waits while the elector holds the stake of the DePool's round that
+# has ended (ELECT-10): a later run ticks once the elector has released it.
+if ! Held_Round="$(DP_Held_Ended_Round "$Depool_Rounds_Info")";then
+    echoerr "###-ERROR(${SelfScriptName} line $LINENO): Cannot read the elector's past elections or the current validator set. The DePool is not ticked in this run."
+    exit 1
+fi
+if [[ -n $Held_Round ]];then
+    read -r Held_Elected Held_Until <<< "$Held_Round"
+    echo "---INFO: The elector holds the stake of the DePool's round elected for $(TD_unix2human "$Held_Elected") until $(TD_unix2human "$Held_Until"). The DePool is ticked in a run after that." \
+        | tee -a "${CURR_ELECTIONS_DIR}/${elections_id}.log"
+    exit 1
+fi
+
+#=================================================
 # Check compute_returned_stake in elector contract for both proxies
 echo -e "\n---INFO: Check compute_returned_stake in elector contract for both proxies..."
 Proxy0_hex=$(echo "${dp_proxy0}" | cut -d ':' -f 2)

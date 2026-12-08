@@ -174,9 +174,12 @@ validator.
    them. A failure ends preparation.
 10. With no election open, end with status 1. Steps 8 and 9 have still run.
 11. If the DePool's round already carries this election's id, end with status 0.
-12. Send the *tick*: 1 token to the DePool with the tick payload. Follow the protocol, with the
+12. If a round of the DePool has ended while the elector still holds its stake, end with status 1
+    before the tick ([ELECT-10](properties.md#elect-10)): a later run ticks once the elector has
+    released it.
+13. Send the *tick*: 1 token to the DePool with the tick payload. Follow the protocol, with the
     deadline as in the solo case.
-13. Wait for the effect: one of the DePool's rounds carries the election's id. The effect gets at
+14. Wait for the effect: one of the DePool's rounds carries the election's id. The effect gets at
     least 60 s after the last signature.
 
 **Result**

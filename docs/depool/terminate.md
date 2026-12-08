@@ -28,7 +28,7 @@ The first run calls the DePool's own `terminator`, signed with the DePool's key.
 - Only the DePool's key can close it. For an imported DePool, whose key is not on the server, call `terminator` with that key, then run this command.
 - After the call, it waits up to 120 s for the DePool to read closed. If it does not, run the command again: a closed DePool is not called twice.
 - While a proxy is frozen or gone, it refuses to tick: a stake that goes through that proxy could not come back.
-- While the elector still holds the stake of a round that has ended, it sends nothing and names when to run again: 2 minutes after the elector's own release time. A tick before the release can make the DePool count that stake as lost.
+- While the elector still holds the stake of a round that has ended, it sends nothing and names when to run again: 2 minutes after the elector's own release time.
 - A tick takes a round's stake back once the elector has released it, and passes the rounds on only while elections are open. A run before both changes nothing.
 - The result names the time of the next run: the start of that window, or 2 minutes later while the rounds are moving.
 - A DePool that validated every round is gone in the round after the one it is closed in.

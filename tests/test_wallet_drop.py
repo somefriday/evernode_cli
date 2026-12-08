@@ -475,9 +475,13 @@ class ElectorPastElectionsTests(unittest.TestCase):
         cli_stub.write_text(f"#!/bin/bash\ncat <<'ANSWER'\n{answer}\nANSWER\nexit {status}\n")
         cli_stub.chmod(0o700)
         (folder / "env.sh").write_text(f"CALL_CLI={cli_stub}\nINPL_ELECTIONS_WORK_DIR=/tmp\n")
+        kit = (Path(scripts.__file__).parent / "vendor/ever-validator/scripts/functions.shinc").read_text()
+        start = kit.index("function Get_Elector_Past_Elections() {")
         (folder / "functions.shinc").write_text(
             "echoerr() { echo \"$@\" >&2; }\n"
+            "log_error_stack() { echo \"$@\" >&2; }\n"
             f"Get_Current_Elector_Type() {{ echo '-1:3333 {kind}'; }}\n"
+            + kit[start: kit.index("\n}\n", start) + 3]
         )
         with patch("evernode.scripts._import_verification_context", return_value=folder):
             return scripts.read_elector_past_elections(MagicMock(), {"name": "validator01"})

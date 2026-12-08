@@ -318,11 +318,8 @@ Command: [`depool terminate`](../depool/terminate.md). Code: `wallets.review_dep
   back).
 - Stakes not at the elector go back to their owners at once. Those at the elector go back as their
   rounds complete, on ticks:
-  - a tick completes a round only once its stake's hold time, and a minute more, has passed
-    (`updateRound2`). The DePool counts the hold time from the new set's start; the elector counts
-    it from the block in which it sees the new set, which can come later. A tick between the two
-    makes the DePool ask too early: the elector answers that it owes nothing, and the DePool counts
-    the stake as lost (`onFailToRecoverStake`). The close makes the DePool tick itself;
+  - a tick completes a round only once the elector has released its stake (`updateRound2`); the
+    close makes the DePool tick itself, so it waits for that release as well;
   - a tick passes the next round on only while elections are open, and only after the round before it
     has completed (`updateRounds`).
 - Its balance above the threshold goes to the Safe. Once every round is empty, the next tick makes it
