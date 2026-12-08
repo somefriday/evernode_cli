@@ -33,7 +33,7 @@ Counts the validator's blocks over the interval, as [complaint count](count.md) 
 
 - It pays from one wallet, `-n` or `--pay-from`, in the masterchain: the elector takes complaints from nowhere else, so a DePool validator's Safe cannot file. `--dry-run` needs no wallet.
 - `-n` needs root, and pays under the node's locks as every spend from its Safe. Without a terminal it needs `--yes`.
-- It needs a fine: `--fine`, `--fine-share` or both. The interval follows [complaint count](count.md)'s rules and may be of any length; one of more than two rounds asks first, and `--yes` skips that question too.
+- It needs a fine: `--fine`, `--fine-share` or both. The interval follows [complaint count](count.md)'s rules and may be of any length; one of more than two rounds asks first, and `--yes` skips that question too. In a terminal, one line shows the reads done while it counts.
 - `--reason outdated-node` files the rounds behind `--version` as `complaint count` counts them; its severity is 1.
 - The stake fined is the newest one the elector holds of the validator, found by the address it stakes from. A validator whose stake the elector no longer holds cannot be fined. The evidence counts that address's keys over the interval, as voters recount it.
 - Before sending anything it refuses: a refusal of the elector on the copy, in the elector's words; an elector that does not save votes, as mainnet's today; a wallet holding less than the amount plus 1 token for fees.

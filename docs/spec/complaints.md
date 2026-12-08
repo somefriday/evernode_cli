@@ -54,7 +54,7 @@ Commands: [`complaint list`](../complaint/list.md), [`complaint show`](../compla
 8. `show` recounts a description in the evidence layout (below) over its pinned blocks, as Count a
    validator's blocks counts the accused's address over the whole interval, the accused's own key
    always among the keys (`recount`). The pinned blocks must be the interval's first and last. A
-   recount of more than two rounds asks first, unless `--yes` (`ask_recount`). Any other
+   recount of more than two rounds asks first, unless `--yes` (`ask_reads`). Any other
    description it shows by size and hash.
 9. `show` names the other complaints against the same address in any election the elector holds.
 10. Both warn when the elector does not save votes: steps 1 to 3 of the simulation below, on a
@@ -73,9 +73,9 @@ Commands: [`complaint count`](../complaint/count.md), and the recount in
   number; `--from` first. A block becomes the time it was made, and the end block the time of the
   block after it, so a range of blocks includes both (`count::When`, `count::Interval`,
   `Graphql::masterchain_times`).
-- Any interval the endpoint holds. One longer than two rounds of param 15's
-  `validators_elected_for` asks first, with the number of reads it takes; `--yes` skips the
-  question, and without a terminal it is needed (`long_range`).
+- Any interval the endpoint holds. One in more than two rounds asks first, with about how many
+  reads it takes (step 12); `--yes` skips the question, and without a terminal it is needed
+  (`ask_reads`).
 
 **Logic**
 
@@ -124,6 +124,14 @@ Commands: [`complaint count`](../complaint/count.md), and the recount in
     (`count::tally`), and the counts and rewards are summed by owner as step 2 names them, a key no
     bid names on its own (`count::count_all`). The rows go worst first, by the part of the share made
     on the chain each is judged by.
+12. Before the count, the reads still to come are planned and the question is asked: for one
+    validator after steps 1 to 3; for every validator after step 1, with one count of the bids,
+    whose pages of 50 each start again at the last bid of the one before. A query per 20 keys of
+    each part follows (`count::range_reads`, `count::all_reads`, `version::reads`). Bids that share
+    a logical time at a page's end can take a page more, and the DePool proxies' pages are added
+    once the bids name the addresses. Each query is one read; when stderr is a terminal, one line
+    there shows the reads done of those planned and what is read, and is cleared at the end
+    (`progress`).
 
 **The estimate**
 

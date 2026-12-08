@@ -28,8 +28,9 @@ use tycho_types::prelude::*;
 use crate::config::{ConfigAccount, ValidatorSet};
 use crate::elector::answers;
 use crate::elector::storage::{self, Complaint, Past, Storage};
-use crate::graphql::Graphql;
+use crate::graphql::{Graphql, PAGE};
 use crate::node::Net;
+use crate::progress;
 use crate::timeline::{span, utc};
 use count::{Count, Evidence, Interval, Round, When};
 use rule::Estimate;
@@ -338,12 +339,51 @@ impl Votes {
 
 fn show(view: &View, chain: &Graphql, hash: &str, yes: bool, warning: Option<String>) -> Result<Vec<String>> {
     let (election, c) = view.find(hash)?;
-    ask_recount(view, c, yes)?;
-    Ok(describe(view, chain, election, c, warning))
+    // the recount's first reads, then the question with how many more it takes, then the progress line
+    let recounting = prepare_recount(view, chain, election, c).transpose().map(|r| r.map_err(|e| format!("{e:#}")));
+    if let Some(Ok(r)) = &recounting {
+        ask_reads(r.rounds.len(), r.range, r.reads, yes)?;
+    }
+    let shown = match &recounting {
+        Some(Ok(r)) => Some(progress::start(r.reads, "the interval's ends")),
+        _ => None,
+    };
+    let lines = describe(view, chain, election, c, warning, recounting.as_ref().map(|r| r.as_ref().map_err(String::as_str)));
+    drop(shown);
+    Ok(lines)
+}
+
+/// What a recount reads first: the rounds of the evidence's interval, and the keys of the accused's owner in them,
+/// named by the stake the elector froze; and how many reads the recount then takes.
+struct Recounting {
+    rounds: Vec<Round>,
+    owners: history::Owners,
+    owner: StdAddr,
+    range: (u32, u32),
+    reads: usize,
+}
+
+/// The recount's first reads; `None` where there is nothing to recount: evidence in another layout, or a stake the
+/// elector no longer holds.
+fn prepare_recount(view: &View, chain: &Graphql, election: &Past, c: &Complaint) -> Result<Option<Recounting>> {
+    let Some(frozen) = election.frozen.get(&c.accused) else { return Ok(None) };
+    let (range, blocks) = match (Evidence::read(&c.description), version::Versions::read(&c.description)) {
+        (Some(e), _) => ((e.from, e.to), true),
+        (None, Some(v)) => ((v.from, v.to), false),
+        (None, None) => return Ok(None),
+    };
+    let pasts = history::rounds(chain, view.cfg.election_timing()?.elected_for, range.0, range.1)?;
+    let (owner, staking) = history::staking_of(chain, &view.cfg, &staker(frozen))?;
+    let owners = history::owners_of(chain, &view.cfg, &pasts, &owner, &staking)?;
+    let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
+    let accused = HashBytes(*c.accused.as_slice());
+    let whose = history::Whose::Owner(owner.clone());
+    let reads = if blocks { count::range_reads(&rounds, |key| *key == accused || whose.holds(key, &owners), range, true) } else { version::reads(&rounds, range) + 1 };
+    Ok(Some(Recounting { rounds, owners, owner, range, reads }))
 }
 
 /// A complaint in full, with its evidence recounted: the lines, and the recount, or why there is none.
-fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warning: Option<String>) -> Vec<String> {
+fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warning: Option<String>, recounting: Option<Result<&Recounting, &str>>) -> Vec<String> {
     let mut lines = vec![format!("Complaint {}", c.hash.to_hex_string())];
     let mut row = |label: &str, text: String| lines.push(format!("  {label:<12} {text}"));
     let claimed = Evidence::read(&c.description);
@@ -376,7 +416,7 @@ fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warnin
         (None, Some(claimed)) => {
             row("evidence", format!("its blocks {}, against version {}", claimed.interval(), claimed.version));
             row("claimed", claimed.numbers());
-            match recount_versions(view, chain, c, &claimed, &staker(frozen)) {
+            match recounting.context("nothing to recount").and_then(|r| r.map_err(|e| anyhow::anyhow!("{e}"))).and_then(|r| recount_versions(view, chain, c, &claimed, r)) {
                 Ok((found, reward)) => {
                     row("recounted", if found == claimed { "the same".into() } else { format!("{}: not what the complaint claims", found.numbers()) });
                     row("earned", format!("{} tokens, its pool's part of the fees the elector took then", count::tokens_tenth(reward)));
@@ -398,7 +438,7 @@ fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warnin
         (Some(claimed), _) => {
             row("evidence", format!("its blocks {}", claimed.interval()));
             row("claimed", claimed.numbers());
-            let recounted = recount(view, chain, c, &claimed, &staker(frozen));
+            let recounted = recounting.context("nothing to recount").and_then(|r| r.map_err(|e| anyhow::anyhow!("{e}"))).and_then(|r| recount(view, chain, c, &claimed, r));
             match &recounted {
                 Ok((count, earned)) => {
                     let same = count.evidence == claimed;
@@ -481,46 +521,28 @@ fn staker(frozen: &storage::Frozen) -> StdAddr {
 
 /// The evidence counted again over its own interval, as `complaint count` counts it: the keys of the accused's
 /// owner, named by the stake the elector froze, followed across the rounds; and what the owner's pool earned.
-fn recount(view: &View, chain: &Graphql, c: &Complaint, claimed: &Evidence, staker: &StdAddr) -> Result<(Count, u128)> {
-    let elected_for = view.cfg.election_timing()?.elected_for;
-    let pasts = history::rounds(chain, elected_for, claimed.from, claimed.to)?;
-    let (owner, staking) = history::staking_of(chain, &view.cfg, staker)?;
-    let owners = history::owners_of(chain, &view.cfg, &pasts, &owner, &staking)?;
-    let whose = history::Whose::Owner(owner);
+fn recount(view: &View, chain: &Graphql, c: &Complaint, claimed: &Evidence, r: &Recounting) -> Result<(Count, u128)> {
+    let whose = history::Whose::Owner(r.owner.clone());
     let accused = HashBytes(*c.accused.as_slice());
-    let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
     let (_, count, earned) = count::count_range(
         chain,
-        &rounds,
+        &r.rounds,
         &view.cfg.catchain()?,
         &view.cfg.elector_address()?,
-        |key| *key == accused || whose.holds(key, &owners),
+        |key| *key == accused || whose.holds(key, &r.owners),
         (claimed.from, claimed.to),
         Some((&claimed.first, &claimed.last)),
     )?;
     Ok((count, earned))
 }
 
-/// A recount of more than two rounds takes many reads of the endpoint: say so and ask first, unless `yes`.
-fn ask_recount(view: &View, c: &Complaint, yes: bool) -> Result<()> {
-    let interval = Evidence::read(&c.description).map(|e| (e.from, e.to)).or_else(|| version::Versions::read(&c.description).map(|v| (v.from, v.to)));
-    match interval {
-        Some((from, to)) => long_range(from, to, view.cfg.election_timing()?.elected_for, 2, yes),
-        None => Ok(()),
-    }
-}
-
 /// The outdated-node evidence counted again over its own interval, as `file` counted it: the keys of the
 /// accused's owner and the accused's own; and what the owner's pool earned.
-fn recount_versions(view: &View, chain: &Graphql, c: &Complaint, claimed: &version::Versions, staker: &StdAddr) -> Result<(version::Versions, u128)> {
-    let pasts = history::rounds(chain, view.cfg.election_timing()?.elected_for, claimed.from, claimed.to)?;
-    let (owner, staking) = history::staking_of(chain, &view.cfg, staker)?;
-    let owners = history::owners_of(chain, &view.cfg, &pasts, &owner, &staking)?;
-    let whose = history::Whose::Owner(owner);
+fn recount_versions(view: &View, chain: &Graphql, c: &Complaint, claimed: &version::Versions, r: &Recounting) -> Result<(version::Versions, u128)> {
+    let whose = history::Whose::Owner(r.owner.clone());
     let accused = HashBytes(*c.accused.as_slice());
-    let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
-    let parts = version::parts(chain, &rounds, &view.cfg.elector_address()?, claimed.version, claimed.from, claimed.to)?;
-    let (t, _) = version::tally(&parts, |key| *key == accused || whose.holds(key, &owners), claimed.version);
+    let parts = version::parts(chain, &r.rounds, &view.cfg.elector_address()?, claimed.version, claimed.from, claimed.to)?;
+    let (t, _) = version::tally(&parts, |key| *key == accused || whose.holds(key, &r.owners), claimed.version);
     let found = version::evidence(chain, &t, claimed.version, claimed.from, claimed.to, Some((&claimed.first, &claimed.last)))?;
     Ok((found, t.reward))
 }
@@ -533,22 +555,24 @@ fn count_blocks(net: &Net, validator: Option<&str>, from: &str, to: &str, reason
     let interval = Interval::of(chain, from, to)?;
     let cfg = net.config()?;
     let elected_for = cfg.election_timing()?.elected_for;
-    // reads a round: its bids and its count, and for every validator one count per 20 keys
-    let per_round = if validator.is_some() { 2 } else { 1 + (cfg.current_vset()?.list.len() as u32).div_ceil(count::KEYS_PER_QUERY as u32) };
-    long_range(interval.from, interval.to, elected_for, per_round, yes)?;
     let pasts = history::rounds(chain, elected_for, interval.from, interval.to)?;
     if let Some(version) = version {
-        return count_versions(chain, &cfg, &interval, pasts, validator, version);
+        return count_versions(chain, &cfg, &interval, pasts, validator, version, yes);
     }
     let Some(validator) = validator else {
-        let owners = history::owners(chain, &cfg, &pasts)?;
-        return count_table(chain, &cfg, &interval, pasts, &owners);
+        return count_table(chain, &cfg, &interval, pasts, yes);
     };
     let (whose, staking) = history::Whose::resolve(validator, chain, &cfg, &pasts)?;
     let owners = followed(chain, &cfg, &pasts, &whose, &staking)?;
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
     let elector = cfg.elector_address()?;
-    let (parts, total, earned) = count::count_range(chain, &rounds, &cfg.catchain()?, &elector, |key| whose.holds(key, &owners), (interval.from, interval.to), None)?;
+    let range = (interval.from, interval.to);
+    let counted = |key: &HashBytes| whose.holds(key, &owners);
+    let reads = count::range_reads(&rounds, counted, range, false);
+    ask_reads(rounds.len(), range, reads, yes)?;
+    let shown = progress::start(reads, "the interval's ends");
+    let (parts, total, earned) = count::count_range(chain, &rounds, &cfg.catchain()?, &elector, counted, range, None)?;
+    drop(shown);
     interval.check(&total.evidence)?;
     let held: Vec<_> = parts.iter().filter(|p| !p.counts.is_empty()).collect();
     let mut lines = Vec::new();
@@ -621,19 +645,28 @@ fn who_name(whose: &history::Whose) -> String {
 
 /// `complaint count --reason outdated-node`: the rounds in which the validator's blocks carried an older node
 /// version than `version`; without `--validator`, every validator, the most rounds behind first.
-fn count_versions(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pasts: Vec<history::Past>, validator: Option<&str>, version: u32) -> Result<Vec<String>> {
-    let (whose, owners) = match validator {
+fn count_versions(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pasts: Vec<history::Past>, validator: Option<&str>, version: u32, yes: bool) -> Result<Vec<String>> {
+    let range = (interval.from, interval.to);
+    let versions_reads = version::reads(pasts.iter().map(|p| &p.round), range) + 2;
+    let (whose, owners, shown) = match validator {
         Some(validator) => {
             let (whose, staking) = history::Whose::resolve(validator, chain, cfg, &pasts)?;
             let owners = followed(chain, cfg, &pasts, &whose, &staking)?;
-            (Some(whose), owners)
+            ask_reads(pasts.len(), range, versions_reads, yes)?;
+            (Some(whose), owners, progress::start(versions_reads, "the versions"))
         }
-        None => (None, history::owners(chain, cfg, &pasts)?),
+        None => {
+            let reads = bid_reads(chain, cfg, &pasts)? + versions_reads;
+            ask_reads(pasts.len(), range, reads, yes)?;
+            let shown = progress::start(reads, "the bids");
+            (None, history::owners(chain, cfg, &pasts)?, shown)
+        }
     };
     let owners = &owners;
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
     let parts = version::parts(chain, &rounds, &cfg.elector_address()?, version, interval.from, interval.to)?;
     let (first, last) = count::pins(chain, interval.from, interval.to, None)?;
+    drop(shown);
     interval.check_pins(&first, &last)?;
     let span = format!("from {} to {} (masterchain blocks {} to {})", utc(interval.from), utc(interval.to), first.seqno, last.seqno);
     let newer = |p: &version::Part| format!("{:.0}%", p.newer * 100.0);
@@ -681,9 +714,15 @@ fn count_versions(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pas
 }
 
 /// `complaint count` without `--validator`: every validator elected in the interval, worst first.
-fn count_table(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pasts: Vec<history::Past>, owners: &history::Owners) -> Result<Vec<String>> {
+fn count_table(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pasts: Vec<history::Past>, yes: bool) -> Result<Vec<String>> {
+    let span = (interval.from, interval.to);
+    let reads = bid_reads(chain, cfg, &pasts)? + count::all_reads(pasts.iter().map(|p| &p.round), span);
+    ask_reads(pasts.len(), span, reads, yes)?;
+    let shown = progress::start(reads, "the bids");
+    let owners = &history::owners(chain, cfg, &pasts)?;
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
     let (range, rows) = count::count_all(chain, &rounds, &cfg.catchain()?, &cfg.elector_address()?, |key| history::Whose::of(key, owners), interval.from, interval.to)?;
+    drop(shown);
     interval.check(&range)?;
     let flagged = rows.iter().filter(|r| r.count.estimate() != Estimate::Fine).count();
     let several = rows.iter().any(|r| r.several);
@@ -721,10 +760,9 @@ fn count_table(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pasts:
     Ok(lines)
 }
 
-/// An interval of more than two rounds takes many reads of the endpoint: say so and ask, unless `yes`.
-/// `reads`: about how many reads a round takes.
-fn long_range(from: u32, to: u32, elected_for: u32, reads: u32, yes: bool) -> Result<()> {
-    let Some(question) = long_question(from, to, elected_for, reads) else { return Ok(()) };
+/// A range of more than two rounds takes many reads of the endpoint: say how many more, and ask, unless `yes`.
+fn ask_reads(rounds: usize, range: (u32, u32), reads: usize, yes: bool) -> Result<()> {
+    let Some(question) = reads_question(rounds, range, reads) else { return Ok(()) };
     if yes {
         return Ok(());
     }
@@ -733,17 +771,18 @@ fn long_range(from: u32, to: u32, elected_for: u32, reads: u32, yes: bool) -> Re
     Ok(())
 }
 
-/// What an interval of more than two rounds of `elected_for` asks before it is counted.
-fn long_question(from: u32, to: u32, elected_for: u32, reads: u32) -> Option<String> {
-    let rounds = (to - from).div_ceil(elected_for.max(1));
-    (rounds > 2).then(|| {
-        format!(
-            "From {} to {} is about {rounds} rounds: counting them reads the endpoint about {} times and can take minutes. Go on?",
-            utc(from),
-            utc(to),
-            reads * rounds
-        )
-    })
+/// What a range of more than two rounds asks before it is counted.
+fn reads_question(rounds: usize, (from, to): (u32, u32), reads: usize) -> Option<String> {
+    (rounds > 2).then(|| format!("From {} to {} is {rounds} rounds: counting them reads the endpoint about {reads} more times and can take minutes. Go on?", utc(from), utc(to)))
+}
+
+/// The pages of bids `history::owners` reads, from one count of them: each page after the first starts again at the
+/// previous one's last logical time, and bids sent in one block can share it, so a long range can take a page or two
+/// more. The DePool proxies' pages it adds itself, once it knows the addresses the bids came from.
+fn bid_reads(chain: &Graphql, cfg: &ConfigAccount, pasts: &[history::Past]) -> Result<usize> {
+    let (from, to, min_stake) = history::bid_window(pasts);
+    let bids = chain.count_bids(&cfg.elector_address()?, min_stake, from, to)? as usize;
+    Ok(1 + bids.saturating_sub(1) / (PAGE - 1))
 }
 
 /// The newest election that holds a frozen stake of the validator whose key is `key` or starts with it, or
@@ -1108,13 +1147,13 @@ mod tests {
     }
 
     #[test]
-    fn an_interval_of_more_than_two_rounds_asks_first() {
-        let round = 65_536;
-        assert_eq!(long_question(1_796_000_000, 1_796_000_000 + 2 * round, round, 5), None);
+    fn a_range_of_more_than_two_rounds_asks_first() {
+        let range = (1_796_000_000, 1_796_100_000);
+        assert_eq!(reads_question(2, range, 9), None);
         assert_eq!(
-            long_question(1_796_000_000, 1_796_000_000 + 2 * round + 1, round, 5).unwrap(),
-            "From 2026-11-30 00:53:20Z to 2026-12-01 13:17:53Z is about 3 rounds: counting them reads the endpoint about 15 times and can take minutes. Go on?"
+            reads_question(3, range, 12).unwrap(),
+            "From 2026-11-30 00:53:20Z to 2026-12-01 04:40:00Z is 3 rounds: counting them reads the endpoint about 12 more times and can take minutes. Go on?"
         );
-        assert!(long_range(1_796_000_000, 1_796_000_000 + 9 * round, round, 5, true).is_ok());
+        assert!(ask_reads(9, range, 40, true).is_ok());
     }
 }

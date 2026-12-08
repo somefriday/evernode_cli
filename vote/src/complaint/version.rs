@@ -116,14 +116,17 @@ pub struct Part<'a> {
     pub fees: u128,
 }
 
+/// The reads [`parts`] takes: one query per 20 keys of each round's part.
+pub fn reads<'a>(rounds: impl IntoIterator<Item = &'a Round>, range: (u32, u32)) -> usize {
+    count::parts_of(rounds, range).map(|(r, _, _)| r.set.list.len().div_ceil(count::KEYS_PER_QUERY).max(1)).sum()
+}
+
 /// The versions of every key of each round's part of `from..to`, with the fees the elector took meanwhile.
 pub fn parts<'a>(chain: &Graphql, rounds: &'a [Round], elector: &StdAddr, version: u32, from: u32, to: u32) -> Result<Vec<Part<'a>>> {
     let mut parts = Vec::new();
-    for round in rounds {
-        let (start, end) = (from.max(round.start), round.end.map_or(to, |end| to.min(end)));
-        if start >= end {
-            continue;
-        }
+    let n = count::parts_of(rounds, (from, to)).count();
+    for (i, (round, start, end)) in count::parts_of(rounds, (from, to)).enumerate() {
+        crate::progress::doing(format!("round {} of {n}: reading versions", i + 1));
         let keys: Vec<HashBytes> = round.set.list.iter().map(|v| v.public_key).collect();
         let mut seen = Vec::with_capacity(keys.len());
         let mut fees = 0;

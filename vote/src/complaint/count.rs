@@ -188,6 +188,7 @@ pub struct Round {
 /// with `pinned`.
 pub fn pins(chain: &Graphql, from: u32, to: u32, pinned: Option<(&Pin, &Pin)>) -> Result<(Pin, Pin)> {
     ensure!(from < to, "the interval ends before it starts");
+    crate::progress::doing("the interval's ends");
     let (first, last) = match pinned {
         Some((first, last)) => (first.seqno, last.seqno),
         None => {
@@ -217,6 +218,23 @@ pub fn pins(chain: &Graphql, from: u32, to: u32, pinned: Option<(&Pin, &Pin)>) -
     let blocks = (last - first + 1) as u64;
     ensure!(ends.mc_blocks == blocks, "the endpoint holds {} of the interval's {blocks} masterchain blocks, so it cannot count them", ends.mc_blocks);
     Ok(found)
+}
+
+/// The parts of `rounds` that overlap `from..to`: each round with its part's start and end.
+pub fn parts_of<'a>(rounds: impl IntoIterator<Item = &'a Round>, (from, to): (u32, u32)) -> impl Iterator<Item = (&'a Round, u32, u32)> {
+    rounds.into_iter().map(move |r| (r, from.max(r.start), r.end.map_or(to, |end| to.min(end)))).filter(|(_, start, end)| start < end)
+}
+
+/// The reads [`count_range`] takes: the interval's ends (one with the blocks a recount is given), and one query per
+/// 20 keys counted in each round's part that holds any.
+pub fn range_reads<'a>(rounds: impl IntoIterator<Item = &'a Round>, counted: impl Fn(&HashBytes) -> bool, range: (u32, u32), pinned: bool) -> usize {
+    let ends = if pinned { 1 } else { 2 };
+    ends + parts_of(rounds, range).map(|(r, _, _)| r.set.list.iter().filter(|v| counted(&v.public_key)).count().div_ceil(KEYS_PER_QUERY)).sum::<usize>()
+}
+
+/// The reads [`count_all`] takes: the interval's ends, and one query per 20 keys of each round's part.
+pub fn all_reads<'a>(rounds: impl IntoIterator<Item = &'a Round>, range: (u32, u32)) -> usize {
+    2 + parts_of(rounds, range).map(|(r, _, _)| r.set.list.len().div_ceil(KEYS_PER_QUERY).max(1)).sum::<usize>()
 }
 
 /// One round's part of a range: the round, and the count of each key counted in it, with the key's position in
@@ -252,17 +270,15 @@ pub fn count_range<'a>(
     // made, all blocks, expected
     let (mut mc, mut shard) = ((0u32, 0u32, 0.0f64), (0u32, 0u32, 0.0f64));
     let (mut by_masterchain, mut chunks) = (true, 0.0);
-    for round in rounds {
-        let (start, end) = (from.max(round.start), round.end.map_or(to, |end| to.min(end)));
-        if start >= end {
-            continue;
-        }
+    let n = parts_of(rounds, (from, to)).count();
+    for (i, (round, start, end)) in parts_of(rounds, (from, to)).enumerate() {
         let at: Vec<usize> = round.set.list.iter().enumerate().filter(|(_, v)| counted(&v.public_key)).map(|(i, _)| i).collect();
         if at.is_empty() {
             parts.push(Part { round, counts: vec![], reward: 0 });
             continue;
         }
         let keys: Vec<HashBytes> = at.iter().map(|i| round.set.list[*i].public_key).collect();
+        crate::progress::doing(format!("round {} of {n}: counting blocks", i + 1));
         let t = tally(chain, elector, start, end, &keys)?;
         let mut counts = Vec::new();
         for (i, (mc_made, shard_made)) in at.iter().zip(t.made.iter().copied()) {
@@ -336,12 +352,10 @@ pub fn count_all(
     let mut sums: Vec<Sum> = Vec::new();
     let (first, last) = pins(chain, from, to, None)?;
     let (mut mc_all, mut shard_all) = (0u32, 0u32);
-    for round in rounds {
-        let (start, end) = (from.max(round.start), round.end.map_or(to, |end| to.min(end)));
-        if start >= end {
-            continue;
-        }
+    let n = parts_of(rounds, (from, to)).count();
+    for (i, (round, start, end)) in parts_of(rounds, (from, to)).enumerate() {
         let keys: Vec<HashBytes> = round.set.list.iter().map(|v| v.public_key).collect();
+        crate::progress::doing(format!("round {} of {n}: counting blocks", i + 1));
         let tally = tally(chain, elector, start, end, &keys)?;
         let fees = tally.fees;
         mc_all += tally.mc_total;

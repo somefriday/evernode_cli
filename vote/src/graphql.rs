@@ -93,6 +93,7 @@ impl Graphql {
                 Err(e) => return Err(e.without_url().into()),
             }
         };
+        crate::progress::read();
         if let Some(errors) = response.get("errors") {
             bail!("GraphQL: {errors}");
         }
@@ -294,7 +295,7 @@ const MASTERCHAIN: &str = r#"workchain: -1, shard: "8000000000000000""#;
 pub type KeyVersions = (u64, Option<u32>, Option<u32>);
 
 /// The most a page of a list query returns.
-const PAGE: usize = 50;
+pub const PAGE: usize = 50;
 
 /// A masterchain key block with the validator set it holds (param 34), and what the set's election went by:
 /// how long before the round its elections opened (param 15) and the smallest stake (param 17).
@@ -435,6 +436,16 @@ impl Graphql {
             }
             ensure!(new > 0, "GraphQL: more than {PAGE} messages to the elector share one logical time");
         }
+    }
+
+    /// How many messages of `min_value` or more the elector received from `from` to `to`: the bids `bids` reads,
+    /// and the pages it takes. One query.
+    pub fn count_bids(&self, elector: &StdAddr, min_value: u128, from: u32, to: u32) -> Result<u64> {
+        let query = format!(
+            "{{ n: aggregateMessages(filter: {{dst: {{eq: \"{elector}\"}}, value: {{ge: \"{min_value}\"}}, created_at: {{ge: {from}, le: {to}}}}}, fields: [{{fn: COUNT}}]) }}"
+        );
+        let data = self.query(&query, serde_json::json!({}))?;
+        Ok(data.pointer("/n/0").and_then(|v| v.as_str()).context("GraphQL: no count of bids")?.parse()?)
     }
 
     /// Each of `keys`' blocks made from `from` to before `to`, on every chain: how many, and the lowest and the

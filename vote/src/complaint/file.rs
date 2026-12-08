@@ -13,7 +13,7 @@ use super::history;
 use super::version;
 use super::rule::Estimate;
 use super::simulate::{self, Plan};
-use super::{View, asked, data, long_range, parse_share, parse_tokens, percent, staker, tokens};
+use super::{View, ask_reads, asked, data, parse_share, parse_tokens, percent, staker, tokens};
 use crate::campaign::hold_lock;
 use crate::elector::sandbox::Sandbox;
 use crate::elector::storage::{self, Complaint};
@@ -86,7 +86,6 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
     let interval = Interval::of(chain, from, to)?;
     let (from, to) = (interval.from, interval.to);
     let elected_for = view.cfg.election_timing()?.elected_for;
-    long_range(from, to, elected_for, 2, f.yes)?;
     let pasts = history::rounds(chain, elected_for, from, to)?;
     let (whose, _) = history::Whose::resolve(&f.validator, chain, &view.cfg, &pasts)?;
     // the stake to fine: the newest the elector still holds of that validator, its owner named by the stake
@@ -113,6 +112,12 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
     let elector = view.cfg.elector_address()?;
     let counted = |k: &HashBytes| *k == accused || whose.holds(k, &owners);
+    let reads = match version {
+        None => count::range_reads(&rounds, counted, (from, to), false),
+        Some(_) => version::reads(&rounds, (from, to)) + 2,
+    };
+    ask_reads(rounds.len(), (from, to), reads, f.yes)?;
+    let shown = crate::progress::start(reads, "the interval's ends");
     let (description, severity, mut lines) = match version {
         None => {
             let (parts, count, earned) = count::count_range(chain, &rounds, &view.cfg.catchain()?, &elector, counted, (from, to), None)?;
@@ -143,6 +148,7 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
             (versions.cell()?, 1, lines)
         }
     };
+    drop(shown);
     // the dry run: the complaint filed on a copy by the payer, and two votes of one stand-in key
     let filer = payer.as_ref().map_or(UInt256::from(simulate::FILER), |p| UInt256::from(p.address.address.0));
     let Prepared { body, send, complaint: filed } = prepare(simulate::copy(&view, None)?, election.id, &key, (description, severity), fine, fine_part, &filer)?;

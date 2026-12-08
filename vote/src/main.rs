@@ -20,6 +20,7 @@ mod emulate;
 mod follow;
 mod graphql;
 mod node;
+mod progress;
 mod proposal;
 mod report;
 mod timeline;

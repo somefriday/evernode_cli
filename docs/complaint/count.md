@@ -30,7 +30,8 @@ Counts, through the GraphQL endpoint, the blocks the validator made from `--from
 - Needs no root, no node and no key.
 - A time ends in `Z`, and its seconds may be left out: `2026-12-08T06:00Z`. A date is its midnight in UTC: `2026-12-08`. A number is a masterchain block, and a range of blocks includes both.
 - A block made in the same second as its neighbour cannot end a range of blocks: the count is in whole seconds.
-- The interval may be of any length the endpoint holds. One of more than two rounds says how many reads it takes and asks; without a terminal it needs `--yes`. It must end a minute or more before the endpoint's newest block.
+- The interval may be of any length the endpoint holds. One of more than two rounds says about how many reads it takes and asks; without a terminal it needs `--yes`. It must end a minute or more before the endpoint's newest block.
+- In a terminal, one line shows the reads done and what is read, and is cleared when the count ends.
 - A validator's key changes every election. The count follows the address it stakes from, as each election's bids name it: a key stands for its owner's keys, and a DePool's two proxies count as the DePool. A key no bid names is counted alone.
 - Over more than one round it prints a line per round, then the sums: blocks made, the share, and the share missed.
 - With `--reason outdated-node` it counts the rounds in which the validator's blocks carried an older node version than `--version`: ever-node writes its protocol version into each block it makes. A round without blocks is counted apart. Each round's line, and the table's head, give the part of the set's weight on that version or newer. There is no estimate for this reason.

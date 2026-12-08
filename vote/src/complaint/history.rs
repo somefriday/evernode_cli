@@ -89,7 +89,7 @@ pub struct Owners {
 
 /// Where the bids of the rounds' elections are: from an hour before the first one opened to the last set's
 /// start; and the smallest stake any of them took.
-fn bid_window(rounds: &[Past]) -> (u32, u32, u128) {
+pub fn bid_window(rounds: &[Past]) -> (u32, u32, u128) {
     let open = rounds.iter().map(|p| p.round.set.utime_since.saturating_sub(p.elections_start_before.saturating_add(3_600))).min().unwrap_or(0);
     let last = rounds.iter().map(|p| p.round.set.utime_since).max().unwrap_or(0);
     (open, last, rounds.iter().map(|p| p.min_stake).min().unwrap_or(0))
@@ -100,9 +100,15 @@ fn bid_window(rounds: &[Past]) -> (u32, u32, u128) {
 pub fn owners(chain: &Graphql, cfg: &ConfigAccount, rounds: &[Past]) -> Result<Owners> {
     let (from, to, min_stake) = bid_window(rounds);
     let keys: HashSet<HashBytes> = rounds.iter().flat_map(|p| p.round.set.list.iter().map(|v| v.public_key)).collect();
+    crate::progress::doing("the bids");
     let mut of: HashMap<HashBytes, StdAddr> =
         chain.bids(&cfg.elector_address()?, min_stake, from, to, None)?.into_iter().filter(|(key, _)| keys.contains(key)).collect();
-    let staking: Vec<StdAddr> = of.values().cloned().collect();
+    let mut staking: Vec<StdAddr> = of.values().cloned().collect();
+    staking.sort_by_key(|a| a.to_string());
+    staking.dedup();
+    // their pages are known only now: a DePool stakes through two proxies
+    crate::progress::add(staking.len().div_ceil(crate::graphql::PAGE));
+    crate::progress::doing("the DePool proxies");
     let depools = depools(chain, cfg, &staking)?;
     for owner in of.values_mut() {
         if let Some(depool) = depools.get(owner) {
