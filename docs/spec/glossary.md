@@ -20,6 +20,7 @@ defined in [state.md](state.md).
 | election id           | The Unix time at which the elected validator set starts. Names an election.             |
 | election lock         | A node's lock that every user of its Safe holds.                                        |
 | elector               | The masterchain contract that takes bids, holds stakes and names the next validator set. |
+| estimate              | How unlikely a validator's count of blocks is for a working validator: none, moderate or severe. Advice only. |
 | evidence              | What a complaint carries: an interval pinned to two masterchain blocks, and the filer's block counts. |
 | filer                 | The wallet that files a complaint. The elector credits it the reward if the complaint passes. |
 | frozen                | An account that owes more storage than the network allows; in the masterchain, over 0.1 token. It runs no code until it is unfrozen. |
@@ -50,7 +51,7 @@ defined in [state.md](state.md).
 | seed phrase           | The 12 words a key pair is derived from.                                                 |
 | sequence              | The script a run follows: preparation, then the bid.                                     |
 | setup stage           | How far a node's validator setup has come.                                               |
-| share of blocks       | The blocks a validator should have made in an interval: its part of all blocks made, by TON's rule. |
+| share of blocks       | The blocks a validator should have made in an interval: its part of all blocks made. |
 | stake fee             | The value a DePool asks with each instruction and partly returns.                        |
 | staking account       | The account whose balance a solo or nominator validator stakes: the Safe, or the contract. |
 | stand-in key          | A key that signs on a copy for one validator of the set, at its index and with its weight. |

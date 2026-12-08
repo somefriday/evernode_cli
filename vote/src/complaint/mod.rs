@@ -39,7 +39,7 @@ pub enum Cmd {
         /// the complaint's hash, or its first 8 hex digits or more
         hash: String,
     },
-    /// Count a validator's blocks over an interval, against its share, and give TON's verdict
+    /// Count a validator's blocks over an interval, against its share, with an estimate
     Count {
         /// the validator's public key, or its first 8 hex digits or more
         #[arg(long)]
@@ -84,7 +84,7 @@ pub enum Cmd {
     Vote {
         /// the complaint's hash, or its first 8 hex digits or more
         hash: String,
-        /// vote without asking; without a terminal, only when this voter's own count gives a verdict
+        /// vote without asking; without a terminal, only when this voter's own estimate is moderate or severe
         #[arg(long)]
         yes: bool,
         /// show everything and send nothing
@@ -343,7 +343,7 @@ fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warnin
                     let [mc, shard] = count.chains();
                     row("masterchain", mc);
                     row("shardchains", shard);
-                    row("verdict", count.words());
+                    row("estimate", count.words());
                 }
                 Err(e) => row("recounted", format!("cannot: {e:#}")),
             }
@@ -395,7 +395,7 @@ fn count_blocks(net: &Net, validator: &str, from: &str, to: &str) -> Result<Vec<
         format!("Its blocks {}:", count.evidence.interval()),
         format!("  masterchain  {mc}"),
         format!("  shardchains  {shard}"),
-        format!("Verdict: {}.", count.words()),
+        format!("Estimate: {}.", count.words()),
     ])
 }
 

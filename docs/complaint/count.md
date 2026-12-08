@@ -1,6 +1,6 @@
 # evernode complaint count
 
-Count a validator's blocks over an interval against its share, and give TON's verdict.
+Count a validator's blocks over an interval against its share, with an estimate.
 
 ## Example
 
@@ -27,8 +27,8 @@ Counts, through the GraphQL endpoint, the blocks the validator made from `--from
 - A time ends in `Z`. The seconds may be left out.
 - The interval must lie within the current set's round, or the previous set's: only their stakes can still be frozen. It must end a minute or more before the endpoint's newest block. The refusal names the rounds.
 - Each validator of the masterchain has an equal share of its blocks. The share of the shardchains' blocks is the chance of sitting in a shard's group, which grows with weight; the groups change during the round, so these counts spread more.
-- TON's rule judges a validator of the masterchain by its masterchain blocks, any other by its shardchain blocks. On mainnet every validator of the set validates the masterchain.
-- Under 90% of its share, with so few coming by chance under 0.5% of the time, is moderate; under 0.001%, severe. Otherwise the verdict is none.
+- The estimate judges a validator of the masterchain by its masterchain blocks, any other by its shardchain blocks. On mainnet every validator of the set validates the masterchain.
+- The estimate is none at 90% of the share or more. Below that, it is moderate when a working validator makes so few with a chance under 0.5%, severe under 0.001%. It is advice only. The formula and its bands for an hour to 30 days are in the [specification](../spec/complaints.md#count-a-validators-blocks).
 - It refuses when the endpoint lacks a masterchain block of the interval.
 - The same interval gives the same numbers whenever it is counted.
 

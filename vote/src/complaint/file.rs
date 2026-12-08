@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use ever_block::{Cell, UInt256};
 
 use super::count::{self, Count, Round};
-use super::rule::Verdict;
+use super::rule::Estimate;
 use super::simulate::{self, Plan};
 use super::{View, asked, data, find_key, parse_share, parse_tokens, percent, tokens};
 use crate::campaign::hold_lock;
@@ -44,7 +44,7 @@ pub struct Prepared {
 /// elector, or an elector that does not save votes, stops it here. TON's lite-client writes severity 2 for a
 /// severe case and 1 for any other; the elector keeps it and reads it nowhere.
 pub fn prepare(sb: Sandbox, election: u32, key: &UInt256, count: &Count, fine: u128, fine_part: u32, filer: &UInt256) -> Result<Prepared> {
-    let severity = if count.verdict() == Verdict::Severe { 2 } else { 1 };
+    let severity = if count.estimate() == Estimate::Severe { 2 } else { 1 };
     let body = messages::complaint(election, key, count.evidence.cell()?, fine, fine_part, severity)?;
     let outcome = simulate::play(sb, Plan::New { election, accused: key.clone(), body: body.clone(), filer: filer.clone() }, false)?;
     let (answer, send) = outcome.filing.context("the copy filed nothing")?;
@@ -98,7 +98,7 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
         format!("Its blocks {}:", count.evidence.interval()),
         format!("  masterchain  {mc}"),
         format!("  shardchains  {shard}"),
-        format!("Verdict: {}.", count.words()),
+        format!("Estimate: {}.", count.words()),
     ];
     let mut row = |label: &str, text: String| lines.push(format!("  {label:<12} {text}"));
     row("fine", format!("{}: {} tokens now, {} of its stake of {} tokens", asked(fine, fine_part), tokens(fine_now), percent(fine_now.min(u64::MAX as u128) as u64, stake.min(u64::MAX as u128) as u64), tokens(stake)));
@@ -186,7 +186,7 @@ mod tests {
             shard_made: 0,
             shard_total: 1_139,
         };
-        let judged = Judged { mc_expected: 28.25, shard_expected: 28.5, by_masterchain: true, chance: 1e-11, verdict: Verdict::Severe };
+        let judged = Judged { mc_expected: 28.25, shard_expected: 28.5, by_masterchain: true, chance: 1e-11, estimate: Estimate::Severe };
         Count { evidence, judged }
     }
 

@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use tycho_types::models::StdAddr;
 use tycho_types::prelude::HashBytes;
 
-use super::rule::Verdict;
+use super::rule::Estimate;
 use super::{View, Votes, describe, percent, short, simulate};
 use crate::campaign::{self, VOTE_VALUE, hold_lock};
 use crate::elector::sandbox::{Input, Sandbox};
@@ -111,8 +111,8 @@ pub fn vote(net: &Net, v: Voting) -> Result<()> {
         bail!("the elector would refuse #{}'s vote: it {}; nothing sent", s.idx, words(*status));
     }
     println!("{}", if statuses.contains(&2) { "With these votes it passes, and the fine is taken." } else { "With these votes it still needs more." });
-    if v.yes && !std::io::stdin().is_terminal() && !matches!(count.verdict(), Verdict::Severe | Verdict::Moderate) {
-        bail!("without a terminal, --yes votes only when this voter's own count gives a verdict, and it gives none; nothing sent");
+    if v.yes && !std::io::stdin().is_terminal() && !matches!(count.estimate(), Estimate::Severe | Estimate::Moderate) {
+        bail!("without a terminal, --yes votes only when this voter's own estimate is moderate or severe, and it is none; nothing sent");
     }
     if v.dry_run {
         println!("Dry run: nothing sent.");

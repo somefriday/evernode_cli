@@ -9,7 +9,7 @@ use ever_block::{Cell, SliceData, UInt256};
 use tycho_types::models::CatchainConfig;
 use tycho_types::prelude::HashBytes;
 
-use super::rule::{Judged, Place, Verdict};
+use super::rule::{Judged, Place, Estimate};
 use crate::config::{ConfigAccount, ValidatorSet};
 use crate::graphql::Graphql;
 use crate::timeline::utc;
@@ -125,7 +125,7 @@ impl Round {
     }
 }
 
-/// A count of one validator's blocks, with what TON's rule makes of it.
+/// A count of one validator's blocks, with its estimate.
 pub struct Count {
     pub evidence: Evidence,
     pub judged: Judged,
@@ -182,9 +182,9 @@ pub fn count(chain: &Graphql, round: &Round, cc: &CatchainConfig, key: &UInt256,
 }
 
 impl Count {
-    /// The verdict.
-    pub fn verdict(&self) -> Verdict {
-        self.judged.verdict
+    /// The estimate.
+    pub fn estimate(&self) -> Estimate {
+        self.judged.estimate
     }
 
     /// Each chain's counts against the validator's share.
@@ -200,7 +200,7 @@ impl Count {
         [line(e.mc_made, e.mc_total, j.mc_expected), line(e.shard_made, e.shard_total, j.shard_expected)]
     }
 
-    /// The verdict in words.
+    /// The estimate in words.
     pub fn words(&self) -> String {
         let j = &self.judged;
         let (made, expected, chain) = match j.by_masterchain {
@@ -212,14 +212,14 @@ impl Count {
         }
         let share = format!("it made {:.0}% of its share of the {chain}'s blocks", made as f64 * 100.0 / expected);
         if made as f64 >= 0.9 * expected {
-            return format!("none: {share}, at least the 90% TON's rule asks");
+            return format!("none: {share}, 90% or more");
         }
-        let word = match self.verdict() {
-            Verdict::Severe => "severe",
-            Verdict::Moderate => "moderate",
-            Verdict::Fine => "none",
+        let word = match self.estimate() {
+            Estimate::Severe => "severe",
+            Estimate::Moderate => "moderate",
+            Estimate::Fine => "none",
         };
-        format!("{word}: {share}. With 90% of its share expected, so few come by chance with a probability of {}; TON's rule calls under 0.5% moderate and under 0.001% severe", chance(j.chance))
+        format!("{word}: {share}. With 90% of its share expected, so few or fewer come by chance with a probability of {}; under 0.5% is moderate, under 0.001% severe", chance(j.chance))
     }
 }
 
@@ -265,10 +265,10 @@ mod tests {
     }
 
     #[test]
-    fn a_verdict_reads_as_its_chance() {
-        let judged = Judged { mc_expected: 29.0, shard_expected: 30.4, by_masterchain: true, chance: 1e-12, verdict: Verdict::Severe };
+    fn an_estimate_reads_as_its_chance() {
+        let judged = Judged { mc_expected: 29.0, shard_expected: 30.4, by_masterchain: true, chance: 1e-12, estimate: Estimate::Severe };
         let count = Count { evidence: evidence(), judged };
-        assert_eq!(count.verdict(), Verdict::Severe);
+        assert_eq!(count.estimate(), Estimate::Severe);
         assert!(count.words().starts_with("severe: it made 0% of its share of the masterchain's blocks."), "{}", count.words());
     }
 }

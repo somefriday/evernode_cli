@@ -19,7 +19,7 @@ const SEVERE: f64 = 0.00001;
 const MODERATE: f64 = 0.005;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Verdict {
+pub enum Estimate {
     Severe,
     Moderate,
     Fine,
@@ -47,7 +47,7 @@ pub struct Judged {
     /// the chance of making as few blocks or fewer, on the chain it is judged by, with 90% of its share
     /// expected
     pub chance: f64,
-    pub verdict: Verdict,
+    pub estimate: Estimate,
 }
 
 impl Place {
@@ -76,12 +76,12 @@ impl Place {
         } else {
             shard_create_prob(shard_made, 0.9 * shard_expected, self.chunk)
         };
-        let verdict = match chance {
-            c if c < SEVERE => Verdict::Severe,
-            c if c < MODERATE => Verdict::Moderate,
-            _ => Verdict::Fine,
+        let estimate = match chance {
+            c if c < SEVERE => Estimate::Severe,
+            c if c < MODERATE => Estimate::Moderate,
+            _ => Estimate::Fine,
         };
-        Judged { mc_expected, shard_expected, by_masterchain, chance, verdict }
+        Judged { mc_expected, shard_expected, by_masterchain, chance, estimate }
     }
 }
 
@@ -267,9 +267,9 @@ mod tests {
         // its share of 1,200 masterchain blocks is 30
         let idle = place.judge(0, 1_200, 0, 1_300);
         assert!(idle.by_masterchain && close(idle.mc_expected, 30.0, 1e-12));
-        assert_eq!(idle.verdict, Verdict::Severe);
-        assert_eq!(place.judge(14, 1_200, 0, 1_300).verdict, Verdict::Moderate);
-        assert_eq!(place.judge(29, 1_200, 0, 1_300).verdict, Verdict::Fine);
+        assert_eq!(idle.estimate, Estimate::Severe);
+        assert_eq!(place.judge(14, 1_200, 0, 1_300).estimate, Estimate::Moderate);
+        assert_eq!(place.judge(29, 1_200, 0, 1_300).estimate, Estimate::Fine);
     }
 
     #[test]
@@ -279,11 +279,35 @@ mod tests {
         assert_eq!(place.mc_share, 0.0);
         let idle = place.judge(0, 1_200, 0, 40_000);
         assert!(!idle.by_masterchain && close(idle.shard_expected, 1_000.0, 1e-9));
-        assert_eq!(idle.verdict, Verdict::Severe);
-        assert_eq!(place.judge(0, 1_200, 990, 40_000).verdict, Verdict::Fine);
+        assert_eq!(idle.estimate, Estimate::Severe);
+        assert_eq!(place.judge(0, 1_200, 990, 40_000).estimate, Estimate::Fine);
         // isolated: the masterchain's validators sit in no shard's group, the others share the groups
         let isolated = catchain(true, 10);
         assert_eq!(Place::of(&set, 2, &isolated).shard_share, 0.0);
         assert!(close(Place::of(&set, 25, &isolated).shard_share, 1.0 / 30.0, 1e-10));
+    }
+
+    /// The table of bands in docs/spec/complaints.md is what the rule gives on mainnet's masterchain: 44
+    /// validators and 1,131 blocks an hour.
+    #[test]
+    fn the_docs_table_of_bands_is_what_the_rule_gives() {
+        let docs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/spec/complaints.md")).unwrap();
+        let rows: Vec<Vec<&str>> = docs.lines().map(|line| line.split('|').map(str::trim).filter(|cell| !cell.is_empty()).collect()).collect();
+        let hour = 1_131.0 / 44.0;
+        for (label, expected) in [("1 hour", hour), ("1 round, 18.2 h", hour * 65_536.0 / 3_600.0), ("1 week", hour * 168.0), ("30 days", hour * 720.0)] {
+            let last_under = |limit: f64| (0..expected as u32).rfind(|made| create_prob(*made, 0.9 * expected) < limit).unwrap();
+            let (severe, moderate) = (last_under(SEVERE), last_under(MODERATE));
+            let n = |blocks: u32| super::super::grouped(blocks as u128);
+            let pct = |blocks: u32| format!("{:.0}%", blocks as f64 * 100.0 / expected);
+            let row = [
+                label.to_string(),
+                n(expected.round() as u32),
+                format!("{} or fewer ({})", n(severe), pct(severe)),
+                format!("{} to {} ({} to {})", n(severe + 1), n(moderate), pct(severe + 1), pct(moderate)),
+                format!("{} or more ({})", n(moderate + 1), pct(moderate + 1)),
+            ];
+            let found = rows.iter().find(|cells| cells.first() == Some(&label)).unwrap_or_else(|| panic!("no row {label}"));
+            assert_eq!(found, &row.iter().map(String::as_str).collect::<Vec<_>>(), "{label}");
+        }
     }
 }

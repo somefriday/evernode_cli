@@ -10,7 +10,7 @@ sudo evernode complaint file -n validator01 --validator KEY --from 2026-12-08T06
 
 ## What it does
 
-Counts the validator's blocks over the interval, as [complaint count](count.md) does, and makes the count the complaint's evidence. Tries the complaint on a copy of the elector, shows the amount to send, the fine, the reward and the verdict, and asks. Then pays from the node's Safe or the wallet file, and says what the elector answered.
+Counts the validator's blocks over the interval, as [complaint count](count.md) does, and makes the count the complaint's evidence. Tries the complaint on a copy of the elector, shows the amount to send, the fine, the reward and the estimate, and asks. Then pays from the node's Safe or the wallet file, and says what the elector answered.
 
 ## Flags
 

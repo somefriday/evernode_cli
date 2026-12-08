@@ -87,12 +87,39 @@ Commands: [`complaint count`](../complaint/count.md), and the recount in
    - shardchains: the chance to be drawn into a shard's group of `shard_validators_num`, drawn one
      by one by weight as ever-node draws them (from the validators after the first `main` when
      `isolate_mc_validators` is set), divided by the group's size. It is computed exactly, so every
-     voter gets the same number; TON's lite-client estimates it by sampling.
-5. TON's rule (`checkload` in its lite-client): a validator of the masterchain is judged by its
-   masterchain blocks, any other by its shardchain blocks. With 90% of its share expected, the
-   chance of making as few or fewer is Poisson up to 20 blocks and normal above; shardchain blocks
-   come in chunks of `shard_validators_lifetime / 3 / shard_validators_num`. Under 0.001% is
-   severe, under 0.5% moderate, else none.
+     voter gets the same number.
+5. The estimate, below.
+
+**The estimate**
+
+It shows how unlikely the count is for a working validator. It is advice and decides nothing
+(`complaint::rule`, `Place::judge`).
+
+- A validator of the masterchain is judged by its masterchain blocks, any other by its shardchain
+  blocks. On mainnet every validator of the set validates the masterchain.
+- `expected` is its share times all blocks made in the interval; `made` is its own.
+- `made` at 90% of `expected` or more: none.
+- Below that, `chance` is the probability that a validator expected to make 90% of its share
+  makes `made` blocks or fewer. Under 0.001%: severe. Under 0.5%: moderate. Otherwise: none.
+
+```text
+y = 0.9 × expected
+chance = Σ (n = 0 … made) e^(−y) · yⁿ / n!     when made ≤ 20 (Poisson)
+chance = erfc((y − made) / √(2·y)) / 2         when made > 20 (normal)
+Shardchain blocks come in chunks of shard_validators_lifetime / 3 / shard_validators_num:
+chance = erfc((y − made) / √(2·y·chunk)) / 2, and e^(−y / chunk) when made = 0
+```
+
+The bands in blocks depend on the interval's length. On mainnet's masterchain, with 44 validators
+and 1,131 blocks an hour (a share of 25.7 blocks an hour), the rule gives this table; an engine
+test (`rule::tests::the_docs_table_of_bands_is_what_the_rule_gives`) checks it:
+
+| Interval        | Expected | Severe              | Moderate                       | None                 |
+| --------------- | -------- | ------------------- | ------------------------------ | -------------------- |
+| 1 hour          | 26       | 5 or fewer (19%)    | 6 to 11 (23% to 43%)           | 12 or more (47%)     |
+| 1 round, 18.2 h | 468      | 333 or fewer (71%)  | 334 to 368 (71% to 79%)        | 369 or more (79%)    |
+| 1 week          | 4,318    | 3,620 or fewer (84%)| 3,621 to 3,725 (84% to 86%)    | 3,726 or more (86%)  |
+| 30 days         | 18,507   | 16,106 or fewer (87%)| 16,107 to 16,324 (87% to 88%) | 16,325 or more (88%) |
 
 **The evidence**
 
@@ -155,12 +182,12 @@ Command: [`complaint file`](../complaint/file.md). Code: `complaints.paid`; in t
 2. The engine checks every flag before it reads anything.
 3. The round that holds the interval gives the set. The election is the past election whose
    `vset_hash` is that set's hash, and the accused must hold a stake frozen in it.
-4. The count, as in Count a validator's blocks, gives the evidence. The severity is 2 for a severe
-   verdict and 1 for any other, as TON's lite-client writes it.
+4. The count, as in Count a validator's blocks, gives the evidence. The severity is 2 when the
+   estimate is severe and 1 otherwise; the elector does not read it.
 5. A copy of the elector takes the complaint from the paying wallet's address, with exactly what
    `complaint_storage_price` asks, then two votes of one stand-in key. A refusal, or an elector that
    does not save votes, stops it with nothing sent.
-6. It prints the count, the verdict, the fine on the stake now, the reward, the rest and the amount.
+6. It prints the count, the estimate, the fine on the stake now, the reward, the rest and the amount.
    It refuses a wallet holding less than the amount plus 1 token, then asks unless `--yes`.
 7. After the answer it takes the election lock: a scheduled run that holds it stops the filing with
    nothing paid. The wallet then sends the amount to the elector.
@@ -206,7 +233,7 @@ Command: [`complaint vote`](../complaint/vote.md). Code: `complaints.vote_compla
    control server. A vote's query id is the same at every try.
 5. A copy of the elector runs the votes from the relay's address. A vote it refuses stops the run with
    nothing sent. It prints each answer, and whether the votes pass the complaint.
-6. Without a terminal, `--yes` needs a verdict from the voter's own count. Otherwise it asks, unless
+6. Without a terminal, `--yes` needs the voter's own estimate to be moderate or severe. Otherwise it asks, unless
    `--yes`.
 7. After the answer it takes the election lock. The relay then sends each vote with 1.5 tokens, and
    the engine follows each to the elector's transaction and prints the answer.
