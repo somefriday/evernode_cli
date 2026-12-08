@@ -88,8 +88,7 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
     let elected_for = view.cfg.election_timing()?.elected_for;
     long_range(from, to, elected_for, 2, f.yes)?;
     let pasts = history::rounds(chain, elected_for, from, to)?;
-    let owners = history::owners(chain, &view.cfg, &pasts)?;
-    let whose = history::Whose::find(&f.validator, &pasts, &owners)?;
+    let (whose, _) = history::Whose::resolve(&f.validator, chain, &view.cfg, &pasts)?;
     // the stake to fine: the newest the elector still holds of that validator, its owner named by the stake
     let stakers: Vec<StdAddr> = view.storage.past.iter().flat_map(|e| e.frozen.values().map(staker)).collect();
     let depools = history::depools(chain, &view.cfg, &stakers)?;
@@ -100,13 +99,15 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
         .iter()
         .flat_map(|e| e.frozen.iter().map(move |(key, frozen)| (e, key, frozen)))
         .filter(|(_, key, frozen)| match &whose {
-            history::Whose::Owner(owner) => owner_of(frozen) == *owner,
+            history::Whose::Owner(owner) => owner_of(frozen) == owner.clone(),
             history::Whose::Key(wanted) => key.as_slice() == wanted.as_slice(),
         })
         .max_by_key(|(e, _, _)| e.id)
         .context("the elector holds no stake of this validator: a complaint can fine only a stake it still holds")?;
-    let (key, stake, owner) = (key.clone(), frozen.stake, owner_of(frozen));
+    let (key, stake) = (key.clone(), frozen.stake);
     // counted as a voter recounts it: the keys of the owner the frozen stake names, and the accused's own
+    let (owner, staking) = history::staking_of(chain, &view.cfg, &staker(frozen))?;
+    let owners = history::owners_of(chain, &view.cfg, &pasts, &owner, &staking)?;
     let whose = history::Whose::Owner(owner.clone());
     let accused = HashBytes(*key.as_slice());
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();

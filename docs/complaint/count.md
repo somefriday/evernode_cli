@@ -15,15 +15,15 @@ Counts, through the GraphQL endpoint, the blocks the validator made from `--from
 
 ## Flags
 
-| Flag          | Value                          | Default          | Meaning                                                                                                                                                          |
-| ------------- | ------------------------------ | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--validator` | ADDRESS or KEY                 | every validator  | The address the validator stakes from, a DePool's or one of its proxies', or its start as the table shows it; or its public key or the key's first 8 hex digits. |
-| `--from`      | WHEN                           | required         | The interval's start: a UTC date or time, or a masterchain block.                                                                                                |
-| `--to`        | WHEN                           | required         | The interval's end: a date or time before which blocks count, or the last masterchain block.                                                                     |
-| `--reason`    | missed-blocks or outdated-node | missed-blocks    | What to count.                                                                                                                                                   |
-| `--version`   | N                              |                  | outdated-node: the node version the validators should have run; ever-node 0.60 writes 60.                                                                        |
-| `--endpoint`  | URL                            | mainnet's public | GraphQL endpoint of the network.                                                                                                                                 |
-| `--yes`       |                                |                  | Count an interval of more than two rounds without asking.                                                                                                        |
+| Flag          | Value                          | Default          | Meaning                                                                                                                                                                                       |
+| ------------- | ------------------------------ | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--validator` | ADDRESS or KEY                 | every validator  | The address the validator stakes from, a DePool's or one of its proxies', or its start as the table shows it, for one of the newest round; or its public key or the key's first 8 hex digits. |
+| `--from`      | WHEN                           | required         | The interval's start: a UTC date or time, or a masterchain block.                                                                                                                             |
+| `--to`        | WHEN                           | required         | The interval's end: a date or time before which blocks count, or the last masterchain block.                                                                                                  |
+| `--reason`    | missed-blocks or outdated-node | missed-blocks    | What to count.                                                                                                                                                                                |
+| `--version`   | N                              |                  | outdated-node: the node version the validators should have run; ever-node 0.60 writes 60.                                                                                                     |
+| `--endpoint`  | URL                            | mainnet's public | GraphQL endpoint of the network.                                                                                                                                                              |
+| `--yes`       |                                |                  | Count an interval of more than two rounds without asking.                                                                                                                                     |
 
 ## Behaviour
 

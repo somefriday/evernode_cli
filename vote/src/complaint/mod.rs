@@ -376,7 +376,7 @@ fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warnin
         (None, Some(claimed)) => {
             row("evidence", format!("its blocks {}, against version {}", claimed.interval(), claimed.version));
             row("claimed", claimed.numbers());
-            match recount_versions(view, chain, c, &claimed, &owner) {
+            match recount_versions(view, chain, c, &claimed, &staker(frozen)) {
                 Ok((found, reward)) => {
                     row("recounted", if found == claimed { "the same".into() } else { format!("{}: not what the complaint claims", found.numbers()) });
                     row("earned", format!("{} tokens, its pool's part of the fees the elector took then", count::tokens_tenth(reward)));
@@ -398,7 +398,7 @@ fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warnin
         (Some(claimed), _) => {
             row("evidence", format!("its blocks {}", claimed.interval()));
             row("claimed", claimed.numbers());
-            let recounted = recount(view, chain, c, &claimed, &owner);
+            let recounted = recount(view, chain, c, &claimed, &staker(frozen));
             match &recounted {
                 Ok((count, earned)) => {
                     let same = count.evidence == claimed;
@@ -481,11 +481,12 @@ fn staker(frozen: &storage::Frozen) -> StdAddr {
 
 /// The evidence counted again over its own interval, as `complaint count` counts it: the keys of the accused's
 /// owner, named by the stake the elector froze, followed across the rounds; and what the owner's pool earned.
-fn recount(view: &View, chain: &Graphql, c: &Complaint, claimed: &Evidence, owner: &StdAddr) -> Result<(Count, u128)> {
+fn recount(view: &View, chain: &Graphql, c: &Complaint, claimed: &Evidence, staker: &StdAddr) -> Result<(Count, u128)> {
     let elected_for = view.cfg.election_timing()?.elected_for;
     let pasts = history::rounds(chain, elected_for, claimed.from, claimed.to)?;
-    let owners = history::owners(chain, &view.cfg, &pasts)?;
-    let whose = history::Whose::Owner(owner.clone());
+    let (owner, staking) = history::staking_of(chain, &view.cfg, staker)?;
+    let owners = history::owners_of(chain, &view.cfg, &pasts, &owner, &staking)?;
+    let whose = history::Whose::Owner(owner);
     let accused = HashBytes(*c.accused.as_slice());
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
     let (_, count, earned) = count::count_range(
@@ -511,10 +512,11 @@ fn ask_recount(view: &View, c: &Complaint, yes: bool) -> Result<()> {
 
 /// The outdated-node evidence counted again over its own interval, as `file` counted it: the keys of the
 /// accused's owner and the accused's own; and what the owner's pool earned.
-fn recount_versions(view: &View, chain: &Graphql, c: &Complaint, claimed: &version::Versions, owner: &StdAddr) -> Result<(version::Versions, u128)> {
+fn recount_versions(view: &View, chain: &Graphql, c: &Complaint, claimed: &version::Versions, staker: &StdAddr) -> Result<(version::Versions, u128)> {
     let pasts = history::rounds(chain, view.cfg.election_timing()?.elected_for, claimed.from, claimed.to)?;
-    let owners = history::owners(chain, &view.cfg, &pasts)?;
-    let whose = history::Whose::Owner(owner.clone());
+    let (owner, staking) = history::staking_of(chain, &view.cfg, staker)?;
+    let owners = history::owners_of(chain, &view.cfg, &pasts, &owner, &staking)?;
+    let whose = history::Whose::Owner(owner);
     let accused = HashBytes(*c.accused.as_slice());
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
     let parts = version::parts(chain, &rounds, &view.cfg.elector_address()?, claimed.version, claimed.from, claimed.to)?;
@@ -535,14 +537,15 @@ fn count_blocks(net: &Net, validator: Option<&str>, from: &str, to: &str, reason
     let per_round = if validator.is_some() { 2 } else { 1 + (cfg.current_vset()?.list.len() as u32).div_ceil(count::KEYS_PER_QUERY as u32) };
     long_range(interval.from, interval.to, elected_for, per_round, yes)?;
     let pasts = history::rounds(chain, elected_for, interval.from, interval.to)?;
-    let owners = history::owners(chain, &cfg, &pasts)?;
     if let Some(version) = version {
-        return count_versions(chain, &cfg, &interval, pasts, &owners, validator, version);
+        return count_versions(chain, &cfg, &interval, pasts, validator, version);
     }
     let Some(validator) = validator else {
+        let owners = history::owners(chain, &cfg, &pasts)?;
         return count_table(chain, &cfg, &interval, pasts, &owners);
     };
-    let whose = history::Whose::find(validator, &pasts, &owners)?;
+    let (whose, staking) = history::Whose::resolve(validator, chain, &cfg, &pasts)?;
+    let owners = followed(chain, &cfg, &pasts, &whose, &staking)?;
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
     let elector = cfg.elector_address()?;
     let (parts, total, earned) = count::count_range(chain, &rounds, &cfg.catchain()?, &elector, |key| whose.holds(key, &owners), (interval.from, interval.to), None)?;
@@ -589,6 +592,14 @@ fn count_blocks(net: &Net, validator: Option<&str>, from: &str, to: &str, reason
     Ok(lines)
 }
 
+/// The keys of the validator followed: those its staking addresses bid for, or none where only a key is followed.
+fn followed(chain: &Graphql, cfg: &ConfigAccount, pasts: &[history::Past], whose: &history::Whose, staking: &[StdAddr]) -> Result<history::Owners> {
+    match whose {
+        history::Whose::Owner(owner) => history::owners_of(chain, cfg, pasts, owner, staking),
+        history::Whose::Key(_) => Ok(history::Owners::default()),
+    }
+}
+
 /// `--version` with its reason, and not without it.
 fn reason_version(reason: Reason, version: Option<u32>) -> Result<Option<u32>> {
     match reason {
@@ -610,8 +621,16 @@ fn who_name(whose: &history::Whose) -> String {
 
 /// `complaint count --reason outdated-node`: the rounds in which the validator's blocks carried an older node
 /// version than `version`; without `--validator`, every validator, the most rounds behind first.
-fn count_versions(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pasts: Vec<history::Past>, owners: &history::Owners, validator: Option<&str>, version: u32) -> Result<Vec<String>> {
-    let whose = validator.map(|v| history::Whose::find(v, &pasts, owners)).transpose()?;
+fn count_versions(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pasts: Vec<history::Past>, validator: Option<&str>, version: u32) -> Result<Vec<String>> {
+    let (whose, owners) = match validator {
+        Some(validator) => {
+            let (whose, staking) = history::Whose::resolve(validator, chain, cfg, &pasts)?;
+            let owners = followed(chain, cfg, &pasts, &whose, &staking)?;
+            (Some(whose), owners)
+        }
+        None => (None, history::owners(chain, cfg, &pasts)?),
+    };
+    let owners = &owners;
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
     let parts = version::parts(chain, &rounds, &cfg.elector_address()?, version, interval.from, interval.to)?;
     let (first, last) = count::pins(chain, interval.from, interval.to, None)?;

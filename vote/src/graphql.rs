@@ -399,18 +399,22 @@ impl Graphql {
         }
     }
 
-    /// The bids the elector received from `from` to `to` with `min_value` or more: who sent each, by the
-    /// validator key it names (`process_new_stake`, op 0x4e73744b). A page of 50 messages per query.
-    pub fn bids(&self, elector: &StdAddr, min_value: u128, from: u32, to: u32) -> Result<Vec<(HashBytes, StdAddr)>> {
+    /// The bids the elector received from `from` to `to` with `min_value` or more, from `senders` only where
+    /// given: who sent each, by the validator key it names (`process_new_stake`, op 0x4e73744b). A page of 50
+    /// messages per query.
+    pub fn bids(&self, elector: &StdAddr, min_value: u128, from: u32, to: u32, senders: Option<&[StdAddr]>) -> Result<Vec<(HashBytes, StdAddr)>> {
         let mut bids = Vec::new();
         // messages from different accounts can share a logical time: each page starts at the last one's, and the
         // messages read already are known by their ids
         let mut seen = std::collections::HashSet::new();
         let mut after = String::from("0");
+        let from_senders = senders.map_or(String::new(), |senders| {
+            format!(", src: {{in: [{}]}}", senders.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(", "))
+        });
         loop {
             let query = format!(
                 "{{ messages(filter: {{dst: {{eq: \"{elector}\"}}, value: {{ge: \"{min_value}\"}}, created_at: {{ge: {from}, le: {to}}}, \
-                 created_lt: {{ge: \"{after}\"}}}}, orderBy: [{{path: \"created_lt\"}}], limit: {PAGE}) {{ id src body created_lt }} }}"
+                 created_lt: {{ge: \"{after}\"}}{from_senders}}}, orderBy: [{{path: \"created_lt\"}}], limit: {PAGE}) {{ id src body created_lt }} }}"
             );
             let data = self.query(&query, serde_json::json!({}))?;
             let page = data.pointer("/messages").and_then(|m| m.as_array()).context("GraphQL: no messages")?;

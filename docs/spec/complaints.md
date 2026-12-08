@@ -82,13 +82,18 @@ Commands: [`complaint count`](../complaint/count.md), and the recount in
 1. The rounds: the masterchain's key blocks from two rounds before `--from` to `--to`, with the set
    each holds (param 34). A round runs from the first key block that holds its set to the first that
    holds the next (`history::rounds`).
-2. The owners: for each round's election, the bids the elector received of at least param 17's
-   minimum stake, from an hour before its elections opened (param 15) to the set's start. A bid's
-   sender owns the key it names (`history::owners`). A sender that answers a DePool proxy's
-   `getProxyInfo` counts as that DePool.
-3. `--validator`: an address, or its start with 8 hex digits or more, follows the keys its owner
-   held, a proxy standing for its DePool. A key follows its owner's keys, or itself alone where no
-   bid names its owner (`history::Whose`).
+2. The owners: a bid's sender owns the key it names, and a sender that answers a DePool proxy's
+   `getProxyInfo` counts as that DePool. The bids are those the elector received of at least param
+   17's smallest minimum stake, from an hour before the first election opened (param 15) to the last
+   set's start, paged by logical time; messages that share one are kept by their ids.
+   - Without `--validator`, every bid, in one pass (`history::owners`).
+   - With it, only the bids the validator's own addresses sent (`history::owners_of`): the owner is
+     found first (step 3), and a DePool's addresses are its two proxies, which its `getDePoolInfo`
+     names (`history::staking_of`).
+3. `--validator` (`history::Whose::resolve`): an address, a proxy standing for its DePool; the start of
+   an address, 8 hex digits or more, among the owners of the newest round's election; a key or its
+   start, named by its own election's bids, or followed alone where no bid names it. `show` and
+   `file` start from the address the frozen stake came from.
 4. The interval's ends, once (`count::pins`): the endpoint gives the first masterchain block made at
    or after `--from`, the first at or after `--to`, and its newest block; the interval must end 60 s
    or more before the newest one, so that every shardchain block made in it has reached the
