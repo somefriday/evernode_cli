@@ -1104,9 +1104,10 @@ def depool_verify(store, config):
 # next tick makes it self-destruct to the Safe.
 TERMINATE_WARNING = (
     "Terminating closes the DePool for good: it takes no new stakes and refuses every bid. Each "
-    "stake goes back to its owner as its round completes, which needs a tick after each "
-    "validator-set change, and once every round is empty the DePool deletes itself and sends what "
-    "it has left to the Safe. This cannot be undone. Inform your participants first."
+    "stake goes back to its owner as its round completes, which needs ticks while elections are "
+    "open, once the stake's hold time has passed. Once every round is empty the DePool deletes "
+    "itself and sends what it has left to the Safe. This cannot be undone. Inform your participants "
+    "first."
 )
 # DePoolRounds.sol RoundStep, by number.
 ROUND_STEPS = (
@@ -1115,6 +1116,11 @@ ROUND_STEPS = (
     "waiting for the reward", "completing", "completed",
 )
 TERMINATE_WAIT, TERMINATE_POLL = 120, 5
+# A tick can move a closed DePool only once elections are open and the stake's hold time has
+# passed (DePool.sol updateRounds, updateRound2); the DePool adds a minute to the hold time.
+TERMINATE_MARGIN = 120
+# How soon to tick again while the rounds are moving.
+TERMINATE_AGAIN = 120
 
 
 def _terminate_profile(config):
@@ -1146,15 +1152,56 @@ def _rounds_holding(state):
     held = []
     for item in state.get("rounds") or []:
         stake = int(str(item.get("stake") or 0), 0)
-        if not stake:
-            continue
         step = int(str(item.get("step") or 0), 0)
+        # A completed round has paid its stake out.
+        if not stake or step == len(ROUND_STEPS) - 1:
+            continue
         held.append({
             "round": str(item.get("id")),
             "step": ROUND_STEPS[step] if 0 <= step < len(ROUND_STEPS) else str(step),
             "stake_nanotokens": str(stake),
         })
     return held
+
+
+# The DePool asks a round's stake back a minute after its own estimate of the hold time, which it
+# counts from the new set's start (DePool.sol updateRound2). The elector counts the hold time from
+# the block in which it sees the new set, and that block can come later. Asked in between, the
+# elector answers that it owes nothing, and the DePool takes that for a fine and counts the stake
+# as lost (onFailToRecoverStake). A tick starts that request, and so does the close, which makes
+# the DePool tick itself.
+ASKED_BACK = (4, 6)  # waiting for validation to start, waiting for the unfreeze
+
+
+def _require_released(store, config, state):
+    """Refuse while the elector still holds the stake of a round of this DePool that has ended."""
+    from . import nodes  # as in next_terminate_run
+
+    def number(value):
+        return int(str(value or 0), 0)
+
+    def stamp(at):
+        return time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(at))
+
+    held = {item["id"]: item["unfreeze_at"] for item in scripts.read_elector_past_elections(store, config)}
+    starts = nodes.validator_set_starts(config)
+    # A round of the current or the next set has not ended: the DePool does not ask for it yet.
+    running = {starts.get("current"), starts.get("next")}
+    ended = [
+        number(item.get("supposedElectedAt")) for item in state.get("rounds") or []
+        if number(item.get("step")) in ASKED_BACK and not number(item.get("completionReason"))
+    ]
+    ended = [elected for elected in ended if elected in held and elected not in running]
+    if not ended:
+        return
+    last = max(ended, key=held.get)
+    name = config["name"]
+    raise process.OperationError(
+        f"Nothing is sent to {name}'s DePool now: the elector holds the stake of the round that started "
+        f"{stamp(last)} until {stamp(held[last])}. A tick before the elector releases it can make the DePool "
+        f"count that stake as lost. Run evernode depool terminate -n {name} again at "
+        f"{stamp(max(held[last], time.time()) + TERMINATE_MARGIN)}"
+    )
 
 
 def _depool_key(store, config):
@@ -1186,6 +1233,7 @@ def review_depool_terminate(store, config):
     for item in _rounds_holding(state):
         tokens = f"{int(item['stake_nanotokens']) / 1e9:,.9f}".rstrip("0").rstrip(".")
         print(f"  Round {item['round']}: {tokens} tokens, {item['step']}.")
+    _require_released(store, config, state)
     if closed:
         return (f"Send {name}'s closed DePool a tick from the Safe, so that its rounds that are due "
                 "complete? 1 token goes with it, and the DePool returns the change.")
@@ -1208,12 +1256,35 @@ def _await_closed(store, config, profile):
         time.sleep(TERMINATE_POLL)
 
 
-def depool_terminate(store, config):
-    """Under the locks: close the DePool if it is open, top up its proxies, tick it from the Safe,
-    and report what its rounds still hold. Run again after each validator-set change, until the
-    DePool is gone."""
+def next_terminate_run(config, moved, now=None):
+    """When the next tick can move a closed DePool, and whether that is a tick to follow this one
+    ("again") or the next window ("window").
+
+    The DePool takes a stake back only after its hold time, and passes a round on only while
+    elections are open, so a set's window starts at the later of the two, plus a margin, and lasts
+    to the set's end. Inside a window, a run whose tick moved the rounds is followed in 2 minutes:
+    a round that completed can then be passed on, or the emptied DePool deleted. Any other run
+    waits for the next window."""
     from . import nodes  # nodes reaches the console; imported here, where it is needed
 
+    timing = nodes.fetch_chain_parameter(config, 15)
+    current = nodes.fetch_chain_parameter(config, 34)
+    since, until = int(current["utime_since"]), int(current["utime_until"])
+    held, before = int(timing["stake_held_for"]), int(timing["elections_start_before"])
+    length = int(timing["validators_elected_for"])
+    now = time.time() if now is None else now
+    window = max(until - before, since + held) + TERMINATE_MARGIN
+    if now < window:
+        return window, "window"
+    if moved and now + TERMINATE_AGAIN < until:
+        return int(now) + TERMINATE_AGAIN, "again"
+    return max(until + length - before, until + held) + TERMINATE_MARGIN, "window"
+
+
+def depool_terminate(store, config):
+    """Under the locks: close the DePool if it is open, top up its proxies, tick it from the Safe,
+    and report what its rounds still hold and when the next run can move them. Run again at that
+    time, until the DePool is gone."""
     profile = _terminate_profile(config)
     name, address = config["name"], profile["depool_address"]
     gone = {"depool_address": address, "state": "gone",
@@ -1221,13 +1292,16 @@ def depool_terminate(store, config):
     state = _depool_or_gone(store, config, profile)
     if state is None:
         return config, gone
+    _require_released(store, config, state)
     result = {"depool_address": address}
     if not state.get("pool_closed"):
         _require_depool_key(store, config)
         scripts.send_depool_terminator(store, config, address)
         result["terminator"] = "sent"
-        if _await_closed(store, config, profile) is None:
+        state = _await_closed(store, config, profile)
+        if state is None:
             return config, {**gone, **result}
+    before = _rounds_holding(state)
     try:
         fund_proxies(store, config)
         result["tick"] = scripts.tick_depool(store, config, address, profile["wallet_address"])
@@ -1236,14 +1310,19 @@ def depool_terminate(store, config):
     state = _depool_or_gone(store, config, profile)
     if state is None:
         return config, {**gone, **result}
-    until = int(nodes.fetch_chain_parameter(config, 34)["utime_until"])
+    rounds = _rounds_holding(state)
+    moved = "terminator" in result or rounds != before
+    at, kind = next_terminate_run(config, moved)
+    when = time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(at))
     return config, {
         **result,
         "state": "closed",
-        "rounds": _rounds_holding(state),
-        "next": f"Run evernode depool terminate -n {name} again after the next validator-set change, "
-                + time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(until)),
+        "rounds": rounds,
+        "next": f"Run evernode depool terminate -n {name} again at {when}, "
+                + ("in 2 minutes: its rounds moved and can move further now" if kind == "again"
+                   else "once elections are open and the stake hold time has passed"),
     }
+
 
 def next_setup_command(config):
     name = config["name"]

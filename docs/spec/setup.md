@@ -309,13 +309,22 @@ Command: [`depool terminate`](../depool/terminate.md). Code: `wallets.review_dep
   DePool, which a closed DePool refuses.
 - To close it: the DePool's key, `keys/depool.keys.json`. An imported DePool's key stays with its
   owner, who calls `terminator` with it; the command then moves the DePool along.
+- No stake of a round that has ended still held by the elector
+  ([SETUP-10](properties.md#setup-10)).
 
 **What closing does** (DePool.sol `terminator`, `updateRounds`, `participateInElections`)
 
 - The DePool takes no new stakes, and refuses every bid (`STATUS_DEPOOL_CLOSED`, the stake comes
   back).
 - Stakes not at the elector go back to their owners at once. Those at the elector go back as their
-  rounds complete, which needs a tick after each validator-set change.
+  rounds complete, on ticks:
+  - a tick completes a round only once its stake's hold time, and a minute more, has passed
+    (`updateRound2`). The DePool counts the hold time from the new set's start; the elector counts
+    it from the block in which it sees the new set, which can come later. A tick between the two
+    makes the DePool ask too early: the elector answers that it owes nothing, and the DePool counts
+    the stake as lost (`onFailToRecoverStake`). The close makes the DePool tick itself;
+  - a tick passes the next round on only while elections are open, and only after the round before it
+    has completed (`updateRounds`).
 - Its balance above the threshold goes to the Safe. Once every round is empty, the next tick makes it
   self-destruct, sending the rest to the Safe.
 
@@ -326,15 +335,27 @@ Command: [`depool terminate`](../depool/terminate.md). Code: `wallets.review_dep
 2. Print it, open or closed, with each round that holds a stake and its step. An open DePool gets
    the red warning and "Are you sure you want to terminate depool?"; a closed one, the question
    whether to send it a tick.
-3. Under the node's operation and election locks, check again.
-4. An open DePool: send `terminator()`, signed with the DePool's key, and wait up to 120 s until it
+3. Read the elector's list of the elections whose stakes it holds
+   (`scripts.read_elector_past_elections`) and the validator sets (`nodes.validator_set_starts`).
+   Refuse while a round of the DePool that waits for its stake (step 4 or 6, no completion reason)
+   was elected for a set that is neither the current nor the next one, and is still in that list.
+   The refusal names the elector's release time and the time to run again: 120 s after it, or
+   120 s from now once it has passed (`wallets._require_released`).
+4. Under the node's operation and election locks, check again.
+5. An open DePool: send `terminator()`, signed with the DePool's key, and wait up to 120 s until it
    reads closed.
-5. Top up the proxies, as an election run does (`wallets.fund_proxies`). A proxy that is frozen or
+6. Top up the proxies, as an election run does (`wallets.fund_proxies`). A proxy that is frozen or
    gone is refused.
-6. Send one tick (`ticktock`) from the Safe, signed through, and wait until the DePool has run it:
+7. Send one tick (`ticktock`) from the Safe, signed through, and wait until the DePool has run it:
    its account's last storage payment is later, or the account is gone.
-7. Report the rounds that still hold a stake and when to run again: after the next validator-set
-   change. Or report the DePool gone.
+8. Report the rounds that still hold a stake, or the DePool gone.
+9. Name the next run's time (`wallets.next_terminate_run`), from config params 15 and 34:
+   - a set's window starts at the later of its end less `elections_start_before` and its start plus
+     `stake_held_for`, plus 120 s, and lasts to the set's end;
+   - before the current set's window: its start;
+   - inside it, when this run closed the DePool or its tick changed a round, and over 2 minutes are
+     left: 2 minutes on. A round that completed can then be passed on, or the emptied DePool deleted.
+   - otherwise: the next set's window.
 
 **Result**
 

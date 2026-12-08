@@ -37,6 +37,7 @@ comments, tests and bug reports refer to it by that id. The format is in [rules.
 | [SETUP-7](#setup-7)   | Withdrawn: a dropped pool's files are kept.                            |
 | [SETUP-8](#setup-8)   | A drop needs a node with no validator duty, and keeps every key.       |
 | [SETUP-9](#setup-9)   | A DePool is closed only by its own key, with its elections off.        |
+| [SETUP-10](#setup-10) | Terminating waits while the elector holds an ended round's stake.      |
 | [OP-1](#op-1)         | Every message lives 60 s.                                             |
 | [OP-2](#op-2)         | Success is the operation's effect on chain.                           |
 | [OP-3](#op-3)         | A reported failure is final.                                          |
@@ -523,6 +524,24 @@ them in 0.6.31 ([SETUP-8](#setup-8)). The rule is kept below as it stood.
   frozen proxy keeps it.
 - **Enforced by.** `wallets._terminate_profile`, `wallets._require_depool_key`,
   `wallets.depool_terminate`, `setup_actions.ELECTION_LOCKED_ACTIONS`.
+- **Checked by.** `tests/test_depool_terminate.py`.
+
+### SETUP-10
+
+**Terminating waits while the elector holds an ended round's stake.**
+
+- **Rule.** `depool terminate` sends nothing, neither `terminator()` nor a tick, while a round of
+  the DePool that waits for its stake was elected for a set that is neither the current nor the
+  next one, and the elector's list of past elections still holds that election. The refusal names
+  the elector's release time and when to run again. An elector that cannot be read refuses the
+  command.
+- **Why.** The DePool asks a round's stake back a minute after its own estimate of the hold time,
+  counted from the new set's start. The elector counts the hold time from the block in which it
+  sees the new set, which can come more than a minute later. Asked in between, the elector answers
+  that it owes nothing, and the DePool takes that for a fine and counts the stake as lost, while
+  the tokens stay with the elector. The close makes the DePool tick itself, so it waits as well.
+- **Enforced by.** `wallets._require_released`, called by `wallets.review_depool_terminate` and
+  `wallets.depool_terminate`.
 - **Checked by.** `tests/test_depool_terminate.py`.
 
 ## Operations from the Safe

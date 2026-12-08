@@ -10,11 +10,7 @@ sudo evernode depool terminate -n validator01
 
 ## What it does
 
-The first run calls the DePool's own `terminator`, signed with the DePool's key. A closed DePool takes no new stakes and refuses every bid.
-- Stakes not at the elector go back to their owners at once.
-- The others go back as their rounds complete.
-
-Every run, the first included, tops up the DePool's proxies and sends the DePool one tick from the Safe, so that the rounds that are due complete. Once every round is empty, a tick makes the DePool delete itself and send what it has left to the Safe.
+The first run calls the DePool's own `terminator`, signed with the DePool's key. The DePool then takes no new stakes and refuses every bid. Every run tops up the DePool's proxies and sends the DePool one tick from the Safe. Ticks let each round's stake go back to its owner. Once every round is empty, the DePool deletes itself and sends what it has left to the Safe.
 
 ## Flags
 
@@ -26,16 +22,18 @@ Every run, the first included, tops up the DePool's proxies and sends the DePool
 ## Behaviour
 
 - Needs a synchronized node and a deployed or imported DePool.
-- Refuses while the node's elections are on: run `election stop` first. A run would still bid through the DePool, which a closed DePool refuses.
-- Shows the DePool, open or closed, and each round that still holds a stake with what it waits for.
-- An open DePool gets a red warning and the question "Are you sure you want to terminate depool? [y/N]". Closing cannot be undone, so inform your participants first.
+- While the node's elections are on, it refuses: run `election stop` first.
+- An open DePool gets a red warning and the question "Are you sure you want to terminate depool? [y/N]". Closing cannot be undone.
 - A closed DePool gets the question whether to send it a tick. The tick carries 1 token, and the DePool returns the change.
-- Only the DePool's key can close it. A DePool that `depool prepare` made has it on the server. An imported DePool's key stays with its owner, so the command refuses to close it: call `terminator` with that key, as the DePool's README shows, then run this command to move it along.
-- After the call, waits up to 120 s for the DePool to read closed. If it does not, run the command again: a closed DePool is not called twice.
-- Refuses to tick while a proxy is frozen or gone, as an election run does. A stake that goes through it could not come back.
-- Reports the rounds that still hold a stake. Run it again after each validator-set change, as the result says, until the DePool is gone. That takes about two rounds plus the stake hold time.
-- A DePool that is gone needs nothing: the command says so and sends nothing.
-- The node's setup stage does not change. Next, if the node is to start over: `wallet drop`.
+- Only the DePool's key can close it. For an imported DePool, whose key is not on the server, call `terminator` with that key, then run this command.
+- After the call, it waits up to 120 s for the DePool to read closed. If it does not, run the command again: a closed DePool is not called twice.
+- While a proxy is frozen or gone, it refuses to tick: a stake that goes through that proxy could not come back.
+- While the elector still holds the stake of a round that has ended, it sends nothing and names when to run again: 2 minutes after the elector's own release time. A tick before the release can make the DePool count that stake as lost.
+- A tick takes a round's stake back once the elector has released it, and passes the rounds on only while elections are open. A run before both changes nothing.
+- The result names the time of the next run: the start of that window, or 2 minutes later while the rounds are moving.
+- A DePool that validated every round is gone in the round after the one it is closed in.
+- Once the DePool is gone, the command says so and sends nothing.
+- The setup stage does not change. Next, to start over: `wallet drop`.
 
 ## See also
 
