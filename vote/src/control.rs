@@ -14,11 +14,8 @@ use adnl::client::{AdnlClient, AdnlClientConfig, AdnlClientConfigJson};
 use adnl::common::TaggedTlObject;
 use anyhow::{Context, Result, anyhow, bail};
 use ton_api::ton::{self, TLObject};
-use ton_api::ton::accountaddress::AccountAddress;
 use ton_api::ton::engine::validator::ControlQueryError;
-use ton_api::ton::raw::ShardAccountState;
 use ton_api::ton::rpc::engine::validator::ControlQuery;
-use tycho_types::models::StdAddr;
 use tycho_types::prelude::*;
 
 fn runtime() -> &'static tokio::runtime::Runtime {
@@ -79,25 +76,6 @@ impl Control {
             let _ = client.shutdown().await;
             Ok(answers)
         })
-    }
-
-    /// The account cell (`raw.getShardAccountState`); `None` if the account does not exist.
-    pub fn account(&self, addr: &StdAddr) -> Result<Option<Cell>> {
-        let answer = self.query(TLObject::new(ton::rpc::raw::GetShardAccountState {
-            account_address: AccountAddress { account_address: addr.to_string() },
-        }))?;
-        let state = answer.downcast::<ShardAccountState>().map_err(|a| anyhow!("unexpected answer {a:?}"))?;
-        let Some(bytes) = state.shard_account() else { return Ok(None) };
-        // ShardAccount: account:^Account last_trans_hash:bits256 last_trans_lt:uint64
-        Ok(Some(Boc::decode(bytes)?.reference_cloned(0).context("ShardAccount without account")?))
-    }
-
-    pub fn send(&self, message: &Cell) -> Result<()> {
-        let answer = self.query(TLObject::new(ton::rpc::lite_server::SendMessage { body: Boc::encode(message) }))?;
-        answer
-            .downcast::<ton::engine::validator::Success>()
-            .map_err(|a| anyhow!("sendmessage: unexpected answer {a:?}"))?;
-        Ok(())
     }
 
     /// Signs `data` with the key `key_id` of the node's key ring; the key never leaves the node.

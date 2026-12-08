@@ -84,10 +84,9 @@ pub struct Wallet {
     keys: Vec<SigningKey>,
 }
 
-/// A signed external message to a wallet: its `time` header (ms) and expiry.
+/// A signed external message to a wallet, and its expiry.
 pub struct Message {
     pub cell: Cell,
-    pub time: u64,
     pub expire_at: u32,
 }
 
@@ -148,10 +147,6 @@ impl Wallet {
             );
         }
         Ok(Self { name: file.name.clone(), kind, address: file.address.clone(), keys })
-    }
-
-    pub fn key(&self) -> &SigningKey {
-        &self.keys[0]
     }
 
     /// Sends `value` with `payload` to `dest` (bounceable), as far as the keys here allow.

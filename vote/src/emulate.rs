@@ -321,7 +321,7 @@ pub fn descriptor(public: &HashBytes, weight: u64) -> Result<ValidatorDescr> {
 #[cfg(test)]
 pub(crate) mod tests {
     //! The contract's rules, checked on the code and data of the config contract in the zerostate template
-    //! (`testnet/template`, the network `testnet/gen.sh` builds), with three validators of equal weight.
+    //! (`testnet/template`, ever-node's `tests/test_run_net`), with three validators of equal weight.
 
     use super::*;
     use crate::burn;
@@ -351,12 +351,6 @@ pub(crate) mod tests {
         json["master"]["config"]["p34"] = serde_json::json!({"utime_since": NOW, "utime_until": NOW + ROUND, "total": 1, "main": 1,
             "total_weight": 1, "list": [{"public_key": key, "weight": "1"}]});
         ever_block_json::parse_state(json.as_object().unwrap()).unwrap()
-    }
-
-    /// An account of the template's zerostate (an `Account` cell).
-    fn template_account(addr: &UInt256) -> Cell {
-        let acc = template_state().read_accounts().unwrap().account(&AccountId::from(addr.clone())).unwrap().unwrap();
-        from_ever(&acc.read_account().unwrap().serialize().unwrap()).unwrap()
     }
 
     /// The template's config account with its params synced into storage and `dictator` as the key,
@@ -666,30 +660,6 @@ pub(crate) mod tests {
         assert!(next.change.in_effect(&sb.state().unwrap(), None).unwrap(), "and a burn by vote on the new code works");
     }
 
-    /// The template's Solidity elector reaches its new code's upgrade hook (function id 2) through the
-    /// function dictionary in the new code's first reference (TVM Solidity layout). FunC-style delegating code
-    /// has the old *root* there, whose selector has no function 2: exit 11, nothing installed. (Mainnet's FunC
-    /// elector is the mirror image: it calls method 1666 of the new code's root table.)
-    #[test]
-    fn elector_refuses_code_without_a_solidity_function_dictionary() {
-        let sb = template(&HashBytes([1; 32]));
-        let st = sb.state().unwrap();
-        let elector = template_account(&UInt256::with_array(st.elector_address().unwrap().address.0));
-        let old_code = match elector.parse::<tycho_types::models::OptionalAccount>().unwrap().0.unwrap().state {
-            tycho_types::models::AccountState::Active(s) => s.code.unwrap(),
-            _ => panic!("elector not active"),
-        };
-        let change = Change::ElectorCode { code: crate::proposal::delegating_code(&old_code).unwrap(), data: Cell::empty_cell() };
-        let body = elector_upgrade_body(&change.value().unwrap(), NOW as u64).unwrap();
-        let (r, after) = deliver(&sb.block_config().unwrap(), &elector, &st.address, 1 << 30, body, NOW).unwrap();
-        assert_eq!((r.success, r.exit_code), (false, 11), "the elector's upgrade fails");
-        let code_after = match after.parse::<tycho_types::models::OptionalAccount>().unwrap().0.unwrap().state {
-            tycho_types::models::AccountState::Active(s) => s.code.unwrap(),
-            _ => panic!("elector not active"),
-        };
-        assert_eq!(code_after.repr_hash(), old_code.repr_hash(), "the elector keeps its code");
-    }
-
     /// External votes need no wallet; each must carry the contract's current seqno.
     #[test]
     fn external_votes_count_and_take_turns() {
@@ -734,58 +704,6 @@ pub(crate) mod tests {
         validators().install(&mut sb, 2).unwrap();
         let r = sb.internal(&giver(), 2 * EVER, body).unwrap();
         assert_eq!((r.success, r.exit_code), (false, 34));
-    }
-
-    /// The elector runs the *new* code's upgrade hook (function id 2, reached through the new code's
-    /// function dictionary): new code whose hook finishes successfully is installed. Here the hook is just
-    /// `THROW 0`, a successful exit that keeps the code change.
-    #[test]
-    fn elector_accepts_an_upgrade_whose_hook_succeeds() {
-        let sb = template(&HashBytes([1; 32]));
-        let st = sb.state().unwrap();
-        let elector = template_account(&UInt256::with_array(st.elector_address().unwrap().address.0));
-        // TVM Solidity code keeps its function dictionary in the root's first reference, and
-        // `tvm.setCurrentCode` installs that reference as c3: here a "dictionary" that is just `THROW 0`
-        let mut hook = CellBuilder::new();
-        hook.store_u16(0xf200).unwrap(); // THROW 0
-        let mut root = CellBuilder::new();
-        root.store_reference(hook.build().unwrap()).unwrap();
-        let code = root.build().unwrap();
-        let change = Change::ElectorCode { code: code.clone(), data: Cell::empty_cell() };
-        let body = elector_upgrade_body(&change.value().unwrap(), NOW as u64).unwrap();
-        let (r, after) = deliver(&sb.block_config().unwrap(), &elector, &st.address, 1 << 30, body, NOW).unwrap();
-        let installed = match after.parse::<tycho_types::models::OptionalAccount>().unwrap().0.unwrap().state {
-            tycho_types::models::AccountState::Active(s) => s.code.unwrap(),
-            _ => panic!("elector not active"),
-        };
-        assert!(r.success, "exit {}", r.exit_code);
-        assert_eq!(installed.repr_hash(), code.repr_hash(), "the elector now runs the new code");
-    }
-
-    /// An elector code upgrade by vote, to the elector's own code with an unreachable NOP after the root's
-    /// code (`proposal::equivalent_code`): the template's elector installs it, keeps its storage and
-    /// answers the config with success. (The published source's hook, a FunC → Solidity migration pinned to
-    /// code hash 0xcb6eb3…, is not what the template elector runs.)
-    #[test]
-    fn elector_upgrade_by_vote_keeps_its_storage() {
-        let sb = template(&HashBytes([1; 32]));
-        let st = sb.state().unwrap();
-        let elector = template_account(&UInt256::with_array(st.elector_address().unwrap().address.0));
-        let parts = |a: &Cell| match a.parse::<tycho_types::models::OptionalAccount>().unwrap().0.unwrap().state {
-            tycho_types::models::AccountState::Active(s) => (s.code.unwrap(), *s.data.unwrap().repr_hash()),
-            _ => panic!("elector not active"),
-        };
-        let (old, data) = parts(&elector);
-        let code = crate::proposal::equivalent_code(&old).unwrap();
-        let change = Change::ElectorCode { code: code.clone(), data: Cell::empty_cell() };
-        let body = elector_upgrade_body(&change.value().unwrap(), NOW as u64).unwrap();
-        let (r, after) = deliver(&sb.block_config().unwrap(), &elector, &st.address, 1 << 30, body, NOW).unwrap();
-        assert!(r.success);
-        assert_eq!(r.answer(), Some(0xce436f64), "upgrade_code answered with success");
-        let (installed, data_after) = parts(&after);
-        assert_eq!(installed.repr_hash(), code.repr_hash(), "the elector runs the new code");
-        assert_eq!(data_after, data, "and keeps its storage");
-        crate::elector::active_election(&after).unwrap();
     }
 
     /// Review 1: the fixes, checked on the contract's and the wallets' real code.

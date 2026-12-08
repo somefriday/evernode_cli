@@ -9,8 +9,7 @@
 //! with absolute paths, and its wallets in place, so that no secret is in a file or an argument.
 //!
 //! `exec` runs `console` where the node is. `review-elector --node` reads the config and the elector from the
-//! node's own state with it. With a node's `wallet`, it also serves `elect`, which keeps the local test
-//! network's validators staking: the console's `election_bid` and `recover_stake` build elector requests.
+//! node's own state with it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -76,10 +75,7 @@ pub struct Node {
     /// copy must be refreshed after every election, when the node adds the next key
     #[serde(default)]
     pub keyring: Option<PathBuf>,
-    /// test network only: the validator's wallet, which `elect` stakes from
-    #[serde(default)]
-    pub wallet: Option<PathBuf>,
-    /// command prefix that runs `console` next to the node, for `review-elector --node` and `elect`
+    /// command prefix that runs `console` next to the node, for `review-elector --node`
     #[serde(default)]
     pub exec: Option<Vec<String>>,
     #[serde(default = "default_console_config")]
@@ -108,7 +104,6 @@ impl Net {
         for node in &mut net.nodes {
             resolve(&mut node.control);
             resolve(&mut node.keyring);
-            resolve(&mut node.wallet);
         }
         net.chain = net.endpoint.as_deref().map(Graphql::new).transpose()?;
         Ok(net)
@@ -234,13 +229,6 @@ impl Node {
         Ok(out.stdout)
     }
 
-    /// The election ids the node holds validator keys for (`validator_keys` in its config.json; each
-    /// `election_bid` adds one), read next to the node.
-    pub fn election_keys(&self) -> Result<Vec<u32>> {
-        let out = self.run(&["sh", "-c", "jq -r '.validator_keys[]?.election_id' /node/config.json"])?;
-        Ok(String::from_utf8_lossy(&out).split_whitespace().filter_map(|id| id.parse().ok()).collect())
-    }
-
     /// Runs a console command that writes a BOC to `file` next to the node and returns the BOC.
     pub fn console_boc(&self, command: &str, file: &str) -> Result<Cell> {
         let script = format!("rm -f {file} && console -C {} -c '{command} {file}' >/dev/null && cat {file}", self.console_config);
@@ -257,7 +245,7 @@ mod tests {
     #[test]
     fn a_node_never_elected_holds_no_key() {
         let path = std::env::temp_dir().join(format!("evernode-vote-keyring-{}.json", std::process::id()));
-        let node = Node { name: "n".into(), control: None, address: None, keyring: Some(path.clone()), wallet: None, exec: None, console_config: default_console_config() };
+        let node = Node { name: "n".into(), control: None, address: None, keyring: Some(path.clone()), exec: None, console_config: default_console_config() };
         for (json, keys) in [(r#"{"validator_key_ring": null}"#, 0), ("{}", 0), (r#"{"validator_key_ring": {"a2V5": {"pvt_key": null}}}"#, 1)] {
             std::fs::write(&path, json).unwrap();
             assert_eq!(node.keyring().unwrap().unwrap().len(), keys, "{json}");

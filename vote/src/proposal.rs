@@ -259,8 +259,7 @@ pub fn check_param_value(id: u32, value: &Cell, warnings: &mut Vec<String>) -> R
 /// Code that behaves exactly like FunC-compiled `code`: it makes `code` the current code (c3) and jumps into
 /// it with the stack untouched (`PUSHREFCONT code; DUP; POP c3; JMPX`). Selectors, get-methods, tick-tock
 /// and calls through c3 all end up in `code`; only the code hash differs. For testing code-upgrade votes
-/// live without changing what the contract does. Not for TVM Solidity code, which keeps its function
-/// dictionary in c3 rather than the code root.
+/// live without changing what the contract does.
 pub fn delegating_code(code: &Cell) -> Result<Cell> {
     let mut b = CellBuilder::new();
     b.store_u8(0x8a)?; // PUSHREFCONT
@@ -272,10 +271,9 @@ pub fn delegating_code(code: &Cell) -> Result<Cell> {
 }
 
 /// Code that behaves exactly like `code` with another hash: a NOP after the root cell's last instruction.
-/// Both electors' roots end in a throw (FunC: `THROWARG 11`, TVM Solidity: `THROW 11`), so the NOP never
-/// runs, and the references (FunC's method table, Solidity's c3) are unchanged. For testing elector upgrades
-/// by vote: the test network's Solidity elector installs it (`emulate.rs`, and live), and so does mainnet's
-/// FunC elector in `simulate`.
+/// The elector's root ends in a throw (`THROWARG 11`), so the NOP never runs, and its method table, in the
+/// references, is unchanged. For testing elector upgrades by vote: mainnet's elector installs it in
+/// `simulate`.
 pub fn equivalent_code(code: &Cell) -> Result<Cell> {
     let mut b = CellBuilder::new();
     b.store_slice(code.as_slice()?)?;

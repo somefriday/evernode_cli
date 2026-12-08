@@ -13,7 +13,6 @@ mod burn;
 mod campaign;
 mod config;
 mod control;
-mod elector;
 mod elector_check;
 mod emulate;
 mod follow;
@@ -21,7 +20,6 @@ mod graphql;
 mod node;
 mod proposal;
 mod report;
-mod stake;
 mod timeline;
 mod wallet;
 
@@ -306,18 +304,6 @@ enum Cmd {
         #[arg(long)]
         elector: bool,
     },
-    /// Keep one validator node staking in every election (test network: its wallet is in the net file)
-    Elect {
-        #[arg(long)]
-        net: PathBuf,
-        #[arg(long)]
-        node: String,
-        /// stake in EVER
-        #[arg(long, default_value_t = 100_000)]
-        stake: u64,
-        #[arg(long, default_value_t = 20)]
-        poll: u64,
-    },
     /// Generate an ed25519 key pair (JSON: public, secret)
     GenKey,
     /// The key pair ever-cli derives from a seed phrase (JSON: public, secret). The phrase is read from
@@ -560,13 +546,9 @@ fn main() -> Result<()> {
                 Some(tycho_types::models::AccountState::Active(state)) => state.code.context("no code")?,
                 _ => bail!("{addr} is not active"),
             };
-            // the elector is FunC on mainnet and TVM Solidity on the test network: a NOP after the root suits both
+            // the elector: a NOP after its root; the config contract: code that jumps into its own
             let wrapped = if elector { proposal::equivalent_code(&code)? } else { proposal::delegating_code(&code)? };
             println!("{}", Boc::encode_base64(wrapped));
-        }
-        Cmd::Elect { net, node, stake, poll } => {
-            let net = Net::load(&net)?;
-            stake::run_elect(&net, net.node(&node)?, stake as u128 * EVER, Duration::from_secs(poll))?;
         }
         Cmd::GenKey => println!("{}", wallet::key_pair_json(&ed25519_dalek::SigningKey::from_bytes(&rand::random()))),
         Cmd::KeyFromPhrase => {

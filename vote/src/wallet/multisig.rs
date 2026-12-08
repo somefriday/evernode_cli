@@ -62,7 +62,7 @@ fn call(key: &SigningKey, wallet: &StdAddr, name: &str, tokens: &[NamedAbiValue]
         .with_pubkey(&key.verifying_key())
         .build_message(wallet)?
         .sign(key, SignatureContext::EMPTY)?;
-    Ok(Message { cell: CellBuilder::build_from(message)?, time, expire_at })
+    Ok(Message { cell: CellBuilder::build_from(message)?, expire_at })
 }
 
 /// What getter `name` answers on `account`.

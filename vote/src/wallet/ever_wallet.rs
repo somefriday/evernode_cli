@@ -99,17 +99,7 @@ pub fn send_transaction(
         .build_message(wallet)?
         .with_state_init_opt(init)
         .sign(key, SignatureContext::EMPTY)?;
-    Ok(Message { cell: CellBuilder::build_from(message)?, time, expire_at })
-}
-
-/// The `time` header (ms) of the last external message the wallet accepted: EverWallet keeps it after its
-/// public key (`_pubkey:uint256 _timestamp:uint64`) and rejects any message that is not newer.
-pub fn last_time(account: &Cell) -> Result<u64> {
-    let account = account.parse::<OptionalAccount>()?.0.context("the wallet does not exist")?;
-    let AccountState::Active(state) = account.state else { bail!("the wallet is not active") };
-    let mut cs = state.data.as_ref().context("the wallet has no data")?.as_slice()?;
-    cs.load_u256()?;
-    Ok(cs.load_u64()?)
+    Ok(Message { cell: CellBuilder::build_from(message)?, expire_at })
 }
 
 pub(super) fn transfer(wallet: &Wallet, chain: &Graphql, cfg: &ConfigAccount, dest: &StdAddr, value: u128, payload: Cell) -> Result<Transfer> {
@@ -132,6 +122,16 @@ mod tests {
     use super::*;
     use crate::emulate::run_external;
     use crate::emulate::tests::config_account;
+
+    /// The `time` header (ms) of the last external message the wallet accepted: EverWallet keeps it after its
+    /// public key (`_pubkey:uint256 _timestamp:uint64`) and rejects any message that is not newer.
+    fn last_time(account: &Cell) -> Result<u64> {
+        let account = account.parse::<OptionalAccount>()?.0.context("the wallet does not exist")?;
+        let AccountState::Active(state) = account.state else { bail!("the wallet is not active") };
+        let mut cs = state.data.as_ref().context("the wallet has no data")?.as_slice()?;
+        cs.load_u256()?;
+        Ok(cs.load_u64()?)
+    }
 
     #[test]
     fn a_funded_wallet_is_deployed_by_its_first_message() {
@@ -156,6 +156,7 @@ mod tests {
         let with = send_transaction(&key, &wallet, &dest, 1_000_000_000, Cell::empty_cell(), init).unwrap();
         let (r, after) = run_external(&cfg, &account, &with.cell, now).unwrap();
         assert!(r.success && r.out.iter().any(|m| m.dst == Some(dest.address)), "exit code {}", r.exit_code);
-        assert_eq!(last_time(&after).unwrap(), with.time);
+        // the wallet keeps this message's time, in ms, against replays
+        assert!(last_time(&after).unwrap() >= now as u64 * 1000);
     }
 }

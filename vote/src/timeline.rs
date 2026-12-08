@@ -4,8 +4,7 @@
 //! A round is the time one validator set is current. It ends when the config contract moves the elected next
 //! set (p36) into p34 at p36's start (`run_ticktock`), not at p34's planned end: an election that completes
 //! late starts the next set late, and one that cannot complete leaves the current set in place. The elector
-//! is never read: mainnet's FunC elector and the test network's Solidity one store their state differently,
-//! and either can be replaced by a vote.
+//! is never read: a vote can replace it.
 
 use crate::config::ValidatorSet;
 
