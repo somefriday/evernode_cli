@@ -138,6 +138,22 @@ impl Graphql {
         }
     }
 
+    /// The account cells of `addrs` the endpoint holds, 50 to a query; an address it lacks is left out.
+    pub fn accounts(&self, addrs: &[StdAddr]) -> Result<Vec<(StdAddr, Cell)>> {
+        let mut found = Vec::new();
+        for chunk in addrs.chunks(PAGE) {
+            let ids: Vec<String> = chunk.iter().map(|a| format!("\"{a}\"")).collect();
+            let query = format!("{{ accounts(filter: {{id: {{in: [{}]}}}}, limit: {PAGE}) {{ id boc }} }}", ids.join(", "));
+            let data = self.query(&query, serde_json::json!({}))?;
+            for account in data.pointer("/accounts").and_then(|a| a.as_array()).context("GraphQL: no accounts")? {
+                if let (Some(id), Some(boc)) = (account["id"].as_str(), account["boc"].as_str()) {
+                    found.push((id.parse()?, Boc::decode_base64(boc)?));
+                }
+            }
+        }
+        Ok(found)
+    }
+
     /// The account cell once it includes the transaction at `lt`: a transaction can reach the endpoint
     /// a moment before the account state it produced.
     pub fn account_after(&self, addr: &StdAddr, lt: u64) -> Result<Cell> {
@@ -268,6 +284,71 @@ pub struct Counted {
 }
 
 const MASTERCHAIN: &str = r#"workchain: -1, shard: "8000000000000000""#;
+/// The most a page of a list query returns.
+const PAGE: usize = 50;
+
+/// A masterchain key block with the validator set it holds (param 34), and what the set's election went by:
+/// how long before the round its elections opened (param 15) and the smallest stake (param 17).
+pub struct KeySet {
+    pub seq_no: u32,
+    pub time: u32,
+    pub set: crate::config::ValidatorSet,
+    pub elections_start_before: u32,
+    pub min_stake: u128,
+}
+
+fn number<T: TryFrom<u64>>(value: &serde_json::Value, what: &str) -> Result<T> {
+    let n = match value {
+        serde_json::Value::String(s) => s.parse::<u64>()?,
+        other => other.as_u64().with_context(|| format!("GraphQL: no {what}"))?,
+    };
+    T::try_from(n).map_err(|_| anyhow::anyhow!("GraphQL: {what} out of range"))
+}
+
+/// The validator key a bid names (`process_new_stake`: op 0x4e73744b, a query id, the key); `None` for any other
+/// message.
+pub(crate) fn bid_key(body: &Cell) -> Result<Option<HashBytes>> {
+    let mut s = body.as_slice()?;
+    if s.size_bits() < 32 + 64 + 256 || s.load_u32()? != 0x4e73_744b {
+        return Ok(None);
+    }
+    s.skip_first(64, 0)?;
+    Ok(Some(s.load_u256()?))
+}
+
+pub(crate) fn key_set(block: &serde_json::Value) -> Result<KeySet> {
+    let config = &block["master"]["config"];
+    let p34 = &config["p34"];
+    let list = p34["list"].as_array().context("GraphQL: a key block without param 34")?;
+    let list = list
+        .iter()
+        .enumerate()
+        .map(|(idx, v)| {
+            Ok(crate::config::Validator {
+                idx: u16::try_from(idx)?,
+                public_key: v["public_key"].as_str().context("GraphQL: a validator without a key")?.parse()?,
+                weight: number(&v["weight"], "weight")?,
+                votable: false,
+                tag: 0x73,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(KeySet {
+        seq_no: number(&block["seq_no"], "seq_no")?,
+        time: number(&block["gen_utime"], "gen_utime")?,
+        set: crate::config::ValidatorSet {
+            // read as JSON: the set's cell, and so its hash, is not at hand
+            cell: Cell::empty_cell(),
+            utime_since: number(&p34["utime_since"], "utime_since")?,
+            utime_until: number(&p34["utime_until"], "utime_until")?,
+            main: number(&p34["main"], "main")?,
+            total_weight: number(&p34["total_weight"], "total_weight")?,
+            list,
+        },
+        elections_start_before: number(&config["p15"]["elections_start_before"], "elections_start_before")?,
+        min_stake: config["p17"]["min_stake"].as_str().context("GraphQL: no min_stake")?.parse()?,
+    })
+}
 
 impl Graphql {
     /// The first masterchain blocks made at or after `from` and at or after `to`, and when the newest one
@@ -286,13 +367,72 @@ impl Graphql {
         Ok((number("/blockchain/a/start")?, number("/blockchain/b/start")?, number("/blockchain/blocks/edges/0/node/gen_utime")?))
     }
 
+    /// The masterchain's key blocks made from `from` to `to`, oldest first, each with the set it holds: a
+    /// page of 50 blocks per query.
+    pub fn key_sets(&self, from: u32, to: u32) -> Result<Vec<KeySet>> {
+        let mut sets: Vec<KeySet> = Vec::new();
+        loop {
+            let after = sets.last().map_or(0, |s| s.seq_no);
+            let query = format!(
+                "{{ blocks(filter: {{workchain_id: {{eq: -1}}, key_block: {{eq: true}}, gen_utime: {{ge: {from}, le: {to}}}, seq_no: {{gt: {after}}}}}, \
+                 orderBy: [{{path: \"seq_no\"}}], limit: {PAGE}) {{ seq_no gen_utime master {{ config {{ \
+                 p15 {{ elections_start_before }} p17 {{ min_stake(format: DEC) }} \
+                 p34 {{ utime_since utime_until main total_weight(format: DEC) list {{ public_key weight(format: DEC) }} }} }} }} }} }}"
+            );
+            let data = self.query(&query, serde_json::json!({}))?;
+            let page = data.pointer("/blocks").and_then(|b| b.as_array()).context("GraphQL: no blocks")?;
+            for block in page {
+                sets.push(key_set(block)?);
+            }
+            if page.len() < PAGE {
+                return Ok(sets);
+            }
+        }
+    }
+
+    /// The bids the elector received from `from` to `to` with `min_value` or more: who sent each, by the
+    /// validator key it names (`process_new_stake`, op 0x4e73744b). A page of 50 messages per query.
+    pub fn bids(&self, elector: &StdAddr, min_value: u128, from: u32, to: u32) -> Result<Vec<(HashBytes, StdAddr)>> {
+        let mut bids = Vec::new();
+        let mut after = String::from("0");
+        loop {
+            let query = format!(
+                "{{ messages(filter: {{dst: {{eq: \"{elector}\"}}, value: {{ge: \"{min_value}\"}}, created_at: {{ge: {from}, le: {to}}}, \
+                 created_lt: {{gt: \"{after}\"}}}}, orderBy: [{{path: \"created_lt\"}}], limit: {PAGE}) {{ src body created_lt }} }}"
+            );
+            let data = self.query(&query, serde_json::json!({}))?;
+            let page = data.pointer("/messages").and_then(|m| m.as_array()).context("GraphQL: no messages")?;
+            for message in page {
+                after = message["created_lt"].as_str().context("GraphQL: a message without created_lt")?.to_string();
+                let (Some(src), Some(body)) = (message["src"].as_str(), message["body"].as_str()) else { continue };
+                if let Some(key) = bid_key(&Boc::decode_base64(body)?)? {
+                    bids.push((key, src.parse()?));
+                }
+            }
+            if page.len() < PAGE {
+                return Ok(bids);
+            }
+        }
+    }
+
     /// When the masterchain blocks `seqnos` were made; `None` for one the endpoint does not hold. One query.
     pub fn masterchain_times(&self, seqnos: &[u32]) -> Result<Vec<Option<u32>>> {
+        Ok(self.masterchain_blocks(seqnos)?.into_iter().map(|b| b.map(|b| b.time)).collect())
+    }
+
+    /// The masterchain blocks `seqnos`, by hash and time; `None` for one the endpoint does not hold. One query.
+    pub fn masterchain_blocks(&self, seqnos: &[u32]) -> Result<Vec<Option<Block>>> {
         let fields: Vec<String> =
-            seqnos.iter().enumerate().map(|(i, seq_no)| format!("b{i}: block_by_seq_no({MASTERCHAIN}, seq_no: {seq_no}) {{ gen_utime }}")).collect();
+            seqnos.iter().enumerate().map(|(i, seq_no)| format!("b{i}: block_by_seq_no({MASTERCHAIN}, seq_no: {seq_no}) {{ hash gen_utime }}")).collect();
         let data = self.query(&format!("{{ blockchain {{ {} }} }}", fields.join(" ")), serde_json::json!({}))?;
         (0..seqnos.len())
-            .map(|i| data.pointer(&format!("/blockchain/b{i}/gen_utime")).and_then(|v| v.as_u64()).map(u32::try_from).transpose().map_err(Into::into))
+            .map(|i| {
+                let Some(b) = data.pointer(&format!("/blockchain/b{i}")).filter(|b| !b.is_null()) else { return Ok(None) };
+                Ok(Some(Block {
+                    hash: b["hash"].as_str().context("a block without hash")?.parse()?,
+                    time: u32::try_from(b["gen_utime"].as_u64().context("a block without gen_utime")?)?,
+                }))
+            })
             .collect()
     }
 

@@ -58,8 +58,9 @@ Commands: [`complaint list`](../complaint/list.md), [`complaint show`](../compla
 ## Count a validator's blocks
 
 Commands: [`complaint count`](../complaint/count.md), and the recount in
-[`complaint show`](../complaint/show.md). Code: in the engine, `complaint::count::count`,
-`complaint::rule`, `Graphql::masterchain_at`, `Graphql::count_blocks`.
+[`complaint show`](../complaint/show.md). Code: in the engine, `complaint::count`,
+`complaint::history`, `complaint::rule`, `Graphql::key_sets`, `Graphql::bids`, `Graphql::masterchain_at`,
+`Graphql::count_blocks`.
 
 **Requires**
 
@@ -67,33 +68,48 @@ Commands: [`complaint count`](../complaint/count.md), and the recount in
   number; `--from` first. A block becomes the time it was made, and the end block the time of the
   block after it, so a range of blocks includes both (`count::When`, `count::Interval`,
   `Graphql::masterchain_times`).
-- The interval within one round whose stakes can still be frozen: the current set's (param 34)
-  from its start, or the previous set's (param 32) until the current set's start.
-- The validator in that round's set.
+- `complaint count`: any interval the endpoint holds. One longer than two rounds of param 15's
+  `validators_elected_for` asks first, with the number of reads it takes; `--yes` skips the
+  question, and without a terminal it is needed (`long_range`).
+- The recount in `complaint show`: the interval within one round whose stakes can still be frozen,
+  the current set's (param 34) from its start or the previous set's (param 32) until the current
+  set's start, and the accused in that round's set.
 
 **Logic**
 
-1. The endpoint gives the first masterchain block made at or after `--from`, the first at or after
-   `--to`, and its newest block. The interval must end 60 s or more before the newest one, so that
-   every shardchain block made in it has reached the endpoint. Its masterchain blocks run from the
-   first to the one before the second.
-2. One query has the server count the interval's masterchain blocks by sequence number and its
-   shardchain blocks by their own time: all of them, and those whose `created_by` is the
-   validator's key. It also reads the masterchain blocks on both edges.
-   No block is fetched.
-3. The edges must hold: the block before the first was made before `--from`, the block after the
-   last at or after `--to`. The endpoint must hold every masterchain block of the interval. A range
-   of blocks must start and end on its blocks: one made in the same second as its neighbour cannot
-   end it.
-   Otherwise the count is refused.
-4. The share, from the round's set and param 28:
+1. The rounds: the masterchain's key blocks from two rounds before `--from` to `--to`, with the set
+   each holds (param 34). A round runs from the first key block that holds its set to the first that
+   holds the next (`history::rounds`).
+2. The owners: for each round's election, the bids the elector received of at least param 17's
+   minimum stake, from an hour before its elections opened (param 15) to the set's start. A bid's
+   sender owns the key it names (`history::owners`). A sender that answers a DePool proxy's
+   `getProxyInfo` counts as that DePool.
+3. `--validator`: an address follows the keys its owner held, a proxy standing for its DePool. A key
+   follows its owner's keys, or itself alone where no bid names its owner (`history::Whose`).
+4. For each round's part of the interval in which a followed key is in the set, steps 5 to 9; the
+   recount in `show` takes its one round.
+5. The endpoint gives the first masterchain block made at or after the part's start, the first at or
+   after its end, and its newest block. The part must end 60 s or more before the newest one, so
+   that every shardchain block made in it has reached the endpoint. Its masterchain blocks run from
+   the first to the one before the second.
+6. One query has the server count the part's masterchain blocks by sequence number and its
+   shardchain blocks by their own time: all of them, and those whose `created_by` is the key. It
+   also reads the masterchain blocks on both edges. No block is fetched.
+7. The edges must hold: the block before the first was made before the part's start, the block
+   after the last at or after its end. The endpoint must hold every masterchain block of the part. A
+   range of blocks must start and end on its blocks: one made in the same second as its neighbour
+   cannot end it. Otherwise the count is refused.
+8. The share, from the round's set and param 28:
    - masterchain: 1/`main` for each of the set's first `main` validators, 0 for the others. On
      mainnet `main` is the whole set.
    - shardchains: the chance to be drawn into a shard's group of `shard_validators_num`, drawn one
      by one by weight as ever-node draws them (from the validators after the first `main` when
      `isolate_mc_validators` is set), divided by the group's size. It is computed exactly, so every
      voter gets the same number.
-5. The estimate, below.
+9. Each part's counts, its share times all blocks (the expected blocks), and what was missed: the
+   expected less the made.
+10. The sums over the parts, judged as one count: the estimate, below (`count::count_range`,
+    `rule::judged`). Over more than one round the output has a line per round, then the sums.
 
 **The estimate**
 

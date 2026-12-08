@@ -9,9 +9,9 @@ use ever_block::{Cell, SliceData, UInt256};
 use tycho_types::models::CatchainConfig;
 use tycho_types::prelude::HashBytes;
 
-use super::rule::{Estimate, Judged, Place};
+use super::rule::{self, Estimate, Judged, Place};
 use crate::config::{ConfigAccount, ValidatorSet};
-use crate::graphql::Graphql;
+use crate::graphql::{Block, Graphql};
 use crate::timeline::{parse_when, utc};
 
 /// An interval must end this long before the endpoint's newest masterchain block, so that every shardchain
@@ -205,6 +205,73 @@ impl Round {
     }
 }
 
+/// One round's part of a range: the round, and the count of each key counted in it, with the key's position in
+/// the set; none where no key counted was in the set.
+pub struct Part<'a> {
+    pub round: &'a Round,
+    pub counts: Vec<(usize, Count)>,
+}
+
+/// The blocks of the keys `counted` over `from..to`, round by round, and their sum, judged as one count: by the
+/// masterchain's blocks where every key counted validated the masterchain, else by the shardchains'.
+pub fn count_range<'a>(
+    chain: &Graphql,
+    rounds: &'a [Round],
+    cc: &CatchainConfig,
+    counted: impl Fn(&HashBytes) -> bool,
+    from: u32,
+    to: u32,
+) -> Result<(Vec<Part<'a>>, Count)> {
+    let (first, next, _) = chain.masterchain_at(from, to)?;
+    ensure!(next > first, "no masterchain block was made from {} to {}", utc(from), utc(to));
+    let ends = chain.masterchain_blocks(&[first, next - 1])?;
+    let pin = |seqno: u32, block: &Option<Block>| -> Result<Pin> {
+        let block = block.as_ref().with_context(|| format!("the endpoint lacks masterchain block {seqno}"))?;
+        Ok(Pin { seqno, hash: UInt256::from(block.hash.0) })
+    };
+    let mut parts = Vec::new();
+    // made, all blocks, expected
+    let (mut mc, mut shard) = ((0u32, 0u32, 0.0f64), (0u32, 0u32, 0.0f64));
+    let (mut by_masterchain, mut chunks) = (true, 0.0);
+    for round in rounds {
+        let (start, end) = (from.max(round.start), round.end.map_or(to, |end| to.min(end)));
+        if start >= end {
+            continue;
+        }
+        let mut counts = Vec::new();
+        for (at, v) in round.set.list.iter().enumerate().filter(|(_, v)| counted(&v.public_key)) {
+            let c = count(chain, round, cc, &UInt256::from(v.public_key.0), start, end, None)?;
+            let place = Place::of(&round.set, at, cc);
+            mc.0 += c.evidence.mc_made;
+            mc.2 += c.judged.mc_expected;
+            shard.0 += c.evidence.shard_made;
+            shard.2 += c.judged.shard_expected;
+            by_masterchain &= c.judged.by_masterchain;
+            chunks += c.judged.shard_expected * place.chunk;
+            counts.push((at, c));
+        }
+        if let Some((_, c)) = counts.first() {
+            mc.1 += c.evidence.mc_total;
+            shard.1 += c.evidence.shard_total;
+        }
+        parts.push(Part { round, counts });
+    }
+    ensure!(parts.iter().any(|p| !p.counts.is_empty()), "the validator was in no set from {} to {}", utc(from), utc(to));
+    let chunk = if shard.2 > 0.0 { chunks / shard.2 } else { 1.0 };
+    let judged = rule::judged(by_masterchain, (mc.0, mc.2), (shard.0, shard.2), chunk);
+    let evidence = Evidence {
+        from,
+        to,
+        first: pin(first, &ends[0])?,
+        last: pin(next - 1, &ends[1])?,
+        mc_made: mc.0,
+        mc_total: mc.1,
+        shard_made: shard.0,
+        shard_total: shard.1,
+    };
+    Ok((parts, Count { evidence, judged }))
+}
+
 /// A count of one validator's blocks, with its estimate.
 pub struct Count {
     pub evidence: Evidence,
@@ -272,11 +339,20 @@ impl Count {
         let (e, j) = (&self.evidence, &self.judged);
         let line = |made: u32, total: u32, expected: f64| {
             if expected > 0.0 {
-                format!("{made} of {} blocks; its share {expected:.1}, so {:.0}%", thousands(total), made as f64 * 100.0 / expected)
+                let missed = expected - made as f64;
+                let missed = if missed > 0.0 { format!(", {} missed", tenths(missed)) } else { String::new() };
+                format!("{} of {} blocks; its share {}, so {:.0}%{missed}", thousands(made), thousands(total), tenths(expected), made as f64 * 100.0 / expected)
             } else {
                 format!("{made} of {} blocks; it has no share of them", thousands(total))
             }
         };
+        [line(e.mc_made, e.mc_total, j.mc_expected), line(e.shard_made, e.shard_total, j.shard_expected)]
+    }
+
+    /// Each chain's counts in short, for a line per round: `0 of 4,007 (share 105.4)`.
+    pub fn brief(&self) -> [String; 2] {
+        let (e, j) = (&self.evidence, &self.judged);
+        let line = |made: u32, total: u32, expected: f64| format!("{} of {} (share {})", thousands(made), thousands(total), tenths(expected));
         [line(e.mc_made, e.mc_total, j.mc_expected), line(e.shard_made, e.shard_total, j.shard_expected)]
     }
 
@@ -306,6 +382,13 @@ impl Count {
 /// A probability as a percentage, or in scientific notation when tiny.
 fn chance(p: f64) -> String {
     if p >= 0.001 { format!("{:.2}%", p * 100.0) } else { format!("{p:.1e}") }
+}
+
+/// A count expected, to a tenth, with thousands separators: `3,845.5`.
+fn tenths(x: f64) -> String {
+    let shown = format!("{x:.1}");
+    let (whole, tenth) = shown.split_once('.').expect("a tenth is shown");
+    format!("{}.{tenth}", whole.parse::<u128>().map_or(whole.to_string(), super::grouped))
 }
 
 fn thousands(n: u32) -> String {

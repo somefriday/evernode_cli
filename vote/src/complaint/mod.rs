@@ -9,11 +9,14 @@
 mod collect;
 mod count;
 mod file;
+mod history;
 #[cfg(test)]
 mod fixtures;
 mod rule;
 mod simulate;
 mod vote;
+
+use std::io::IsTerminal;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::Subcommand;
@@ -41,8 +44,9 @@ pub enum Cmd {
     },
     /// Count a validator's blocks over an interval, against its share, with an estimate
     Count {
-        /// the validator's public key, or its first 8 hex digits or more
-        #[arg(long)]
+        /// the validator: the address it stakes from (a DePool's, or one of its proxies'), or a public key or its
+        /// first 8 hex digits or more
+        #[arg(long, allow_hyphen_values = true)]
         validator: String,
         /// the interval's start: a UTC date or time (2026-12-08, 2026-12-08T09:00:00Z), or a masterchain block number
         #[arg(long)]
@@ -50,6 +54,9 @@ pub enum Cmd {
         /// the interval's end: a UTC date or time, before which blocks count, or the last masterchain block counted
         #[arg(long)]
         to: String,
+        /// count an interval of more than two rounds without asking
+        #[arg(long)]
+        yes: bool,
     },
     /// File a complaint: count the validator's blocks over the interval for the evidence, try it on a copy of
     /// the elector, ask, and pay from the payer
@@ -139,7 +146,7 @@ pub fn run(net: &Net, cmd: Cmd) -> Result<()> {
             let view = View::read(net)?;
             show(&view, net.chain()?, &hash, saving(&view))
         }
-        Cmd::Count { validator, from, to } => count_blocks(net, &validator, &from, &to),
+        Cmd::Count { validator, from, to, yes } => count_blocks(net, &validator, &from, &to, yes),
         Cmd::File { validator, from, to, fine, fine_share, dry_run, yes, lock } => {
             return file::file(net, file::Filing { validator, from, to, fine, fine_share, yes, dry_run, lock });
         }
@@ -378,29 +385,87 @@ fn recount(view: &View, chain: &Graphql, election: &Past, c: &Complaint, claimed
     count::count(chain, &round, &view.cfg.catchain()?, &c.accused, claimed.from, claimed.to, Some((&claimed.first, &claimed.last)))
 }
 
-/// `complaint count`: the validator's blocks over the interval, judged.
-fn count_blocks(net: &Net, validator: &str, from: &str, to: &str) -> Result<Vec<String>> {
+/// `complaint count`: the validator's blocks over the interval, round by round and in all, with the estimate.
+fn count_blocks(net: &Net, validator: &str, from: &str, to: &str, yes: bool) -> Result<Vec<String>> {
     let (from, to) = When::flags(from, to)?;
     let chain = net.chain()?;
     let interval = Interval::of(chain, from, to)?;
     let cfg = net.config()?;
-    let round = Round::of(Round::all(&cfg)?, interval.from, interval.to)?;
-    let key = find_key(&round.set, validator)?;
-    let count = count::count(chain, &round, &cfg.catchain()?, &key, interval.from, interval.to, None)?;
-    interval.check(&count.evidence)?;
-    let at = round.position(&key)?;
-    let role = if at < round.set.main as usize { "it validates the masterchain" } else { "it validates shardchains only" };
-    let [mc, shard] = count.chains();
-    Ok(vec![
-        format!("Validator {}: #{} of {} in the set of {}; {role}.", key.to_hex_string(), round.set.list[at].idx, round.set.list.len(), utc(round.start)),
-        format!("Its blocks {}:", count.evidence.interval()),
-        format!("  masterchain  {mc}"),
-        format!("  shardchains  {shard}"),
-        format!("Estimate: {}.", count.words()),
-    ])
+    let elected_for = cfg.election_timing()?.elected_for;
+    long_range(interval.from, interval.to, elected_for, yes)?;
+    let pasts = history::rounds(chain, elected_for, interval.from, interval.to)?;
+    let owners = history::owners(chain, &cfg, &pasts)?;
+    let whose = history::Whose::find(validator, &pasts, &owners)?;
+    let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
+    let (parts, total) = count::count_range(chain, &rounds, &cfg.catchain()?, |key| whose.holds(key, &owners), interval.from, interval.to)?;
+    interval.check(&total.evidence)?;
+    let held: Vec<_> = parts.iter().filter(|p| !p.counts.is_empty()).collect();
+    let mut lines = Vec::new();
+    let name = match &whose {
+        history::Whose::Owner(owner) => owner.to_string(),
+        history::Whose::Key(key) => format!("{key} (no bid names its owner)"),
+    };
+    match (parts.as_slice(), held.first()) {
+        ([part], Some(_)) => {
+            let (at, _) = &part.counts[0];
+            let set = &part.round.set;
+            let role = if *at < set.main as usize { "it validates the masterchain" } else { "it validates shardchains only" };
+            lines.push(format!("Validator {name}: key {}, #{} of {} in the set of {}; {role}.", set.list[*at].public_key, set.list[*at].idx, set.list.len(), utc(set.utime_since)));
+        }
+        _ => {
+            lines.push(format!("Validator {name}: in the set in {} of {} rounds.", held.len(), parts.len()));
+        }
+    }
+    lines.push(format!("Its blocks {}:", total.evidence.interval()));
+    if parts.len() > 1 {
+        for part in &parts {
+            let set = &part.round.set;
+            let line = match part.counts.as_slice() {
+                [] => "not in the set".to_string(),
+                counts => counts
+                    .iter()
+                    .map(|(at, c)| {
+                        let [mc, shard] = c.brief();
+                        format!("#{} of {}: masterchain {mc}, shardchains {shard}", set.list[*at].idx, set.list.len())
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            };
+            lines.push(format!("  round of {}  {line}", utc(set.utime_since)));
+        }
+        lines.push("In all:".to_string());
+    }
+    let [mc, shard] = total.chains();
+    lines.push(format!("  masterchain  {mc}"));
+    lines.push(format!("  shardchains  {shard}"));
+    lines.push(format!("Estimate: {}.", total.words()));
+    Ok(lines)
 }
 
-/// The key in `set` that is `key` or starts with it.
+/// An interval of more than two rounds takes many reads of the endpoint: say so and ask, unless `yes`.
+fn long_range(from: u32, to: u32, elected_for: u32, yes: bool) -> Result<()> {
+    let Some(question) = long_question(from, to, elected_for) else { return Ok(()) };
+    if yes {
+        return Ok(());
+    }
+    ensure!(std::io::stdin().is_terminal(), "{question} There is no terminal to ask in: pass --yes to count without asking");
+    ensure!(crate::confirm(&question)?, "nothing counted");
+    Ok(())
+}
+
+/// What an interval of more than two rounds of `elected_for` asks before it is counted.
+fn long_question(from: u32, to: u32, elected_for: u32) -> Option<String> {
+    let rounds = (to - from).div_ceil(elected_for.max(1));
+    (rounds > 2).then(|| {
+        format!(
+            "From {} to {} is about {rounds} rounds: counting them reads the endpoint about {} times and can take minutes. Go on?",
+            utc(from),
+            utc(to),
+            5 * rounds
+        )
+    })
+}
+
 fn find_key(set: &ValidatorSet, key: &str) -> Result<UInt256> {
     let key = key.trim().trim_start_matches("0x").to_ascii_lowercase();
     ensure!(key.len() >= 8 && key.len() <= 64 && key.chars().all(|c| c.is_ascii_hexdigit()), "--validator: a public key is 64 hex digits; its first 8 or more will do");
@@ -742,5 +807,16 @@ mod tests {
         assert_eq!(c.reward(80 * crate::EVER), 10 * crate::EVER);
         assert_eq!(c.reward(25_101 * crate::EVER), 8 * 100_123_456_789);
         assert!(!c.accepted());
+    }
+
+    #[test]
+    fn an_interval_of_more_than_two_rounds_asks_first() {
+        let round = 65_536;
+        assert_eq!(long_question(1_796_000_000, 1_796_000_000 + 2 * round, round), None);
+        assert_eq!(
+            long_question(1_796_000_000, 1_796_000_000 + 2 * round + 1, round).unwrap(),
+            "From 2026-11-30 00:53:20Z to 2026-12-01 13:17:53Z is about 3 rounds: counting them reads the endpoint about 15 times and can take minutes. Go on?"
+        );
+        assert!(long_range(1_796_000_000, 1_796_000_000 + 9 * round, round, true).is_ok());
     }
 }

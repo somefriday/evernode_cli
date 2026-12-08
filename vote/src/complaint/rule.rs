@@ -68,21 +68,24 @@ impl Place {
     }
 
     pub fn judge(&self, mc_made: u32, mc_total: u32, shard_made: u32, shard_total: u32) -> Judged {
-        let mc_expected = self.mc_share * mc_total as f64;
-        let shard_expected = self.shard_share * shard_total as f64;
-        let by_masterchain = self.mc_share > 0.0;
-        let chance = if by_masterchain {
-            create_prob(mc_made, 0.9 * mc_expected)
-        } else {
-            shard_create_prob(shard_made, 0.9 * shard_expected, self.chunk)
-        };
-        let estimate = match chance {
-            c if c < SEVERE => Estimate::Severe,
-            c if c < MODERATE => Estimate::Moderate,
-            _ => Estimate::Fine,
-        };
-        Judged { mc_expected, shard_expected, by_masterchain, chance, estimate }
+        judged(self.mc_share > 0.0, (mc_made, self.mc_share * mc_total as f64), (shard_made, self.shard_share * shard_total as f64), self.chunk)
     }
+}
+
+/// Counts against what was expected, judged: by the masterchain's blocks if `by_masterchain`, else by the
+/// shardchains', whose blocks come in `chunk`s. Sums over several rounds are judged the same way.
+pub fn judged(by_masterchain: bool, (mc_made, mc_expected): (u32, f64), (shard_made, shard_expected): (u32, f64), chunk: f64) -> Judged {
+    let chance = if by_masterchain {
+        create_prob(mc_made, 0.9 * mc_expected)
+    } else {
+        shard_create_prob(shard_made, 0.9 * shard_expected, chunk)
+    };
+    let estimate = match chance {
+        c if c < SEVERE => Estimate::Severe,
+        c if c < MODERATE => Estimate::Moderate,
+        _ => Estimate::Fine,
+    };
+    Judged { mc_expected, shard_expected, by_masterchain, chance, estimate }
 }
 
 /// The chance of making `x` blocks or fewer when `y` are expected: Poisson up to 20 blocks, normal above.
