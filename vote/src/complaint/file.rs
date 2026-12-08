@@ -86,7 +86,7 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
     let interval = Interval::of(chain, from, to)?;
     let (from, to) = (interval.from, interval.to);
     let elected_for = view.cfg.election_timing()?.elected_for;
-    long_range(from, to, elected_for, 5, f.yes)?;
+    long_range(from, to, elected_for, 2, f.yes)?;
     let pasts = history::rounds(chain, elected_for, from, to)?;
     let owners = history::owners(chain, &view.cfg, &pasts)?;
     let whose = history::Whose::find(&f.validator, &pasts, &owners)?;
@@ -114,7 +114,7 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
     let counted = |k: &HashBytes| *k == accused || whose.holds(k, &owners);
     let (description, severity, mut lines) = match version {
         None => {
-            let (parts, count, earned) = count::count_range(chain, &rounds, &view.cfg.catchain()?, &elector, counted, from, to)?;
+            let (parts, count, earned) = count::count_range(chain, &rounds, &view.cfg.catchain()?, &elector, counted, (from, to), None)?;
             interval.check(&count.evidence)?;
             let [mc, shard] = count.chains();
             let held = parts.iter().filter(|p| !p.counts.is_empty()).count();
@@ -132,7 +132,7 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
             let parts = version::parts(chain, &rounds, &elector, version, from, to)?;
             let (t, _) = version::tally(&parts, counted, version);
             ensure!(t.rounds > 0, "the validator was in no set from {} to {}", utc(from), utc(to));
-            let versions = version::evidence(chain, &t, version, from, to)?;
+            let versions = version::evidence(chain, &t, version, from, to, None)?;
             interval.check_pins(&versions.first, &versions.last)?;
             let lines = vec![
                 format!("Complaint against {owner}, outdated node: key {}, whose stake election {} holds.", key.to_hex_string(), election.id),

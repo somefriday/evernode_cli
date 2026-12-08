@@ -12,7 +12,7 @@ use tycho_types::prelude::HashBytes;
 use super::rule::{self, Estimate, Judged, Place};
 use crate::config::ValidatorSet;
 use super::history::Whose;
-use crate::graphql::{Block, Graphql};
+use crate::graphql::Graphql;
 use crate::timeline::{parse_when, utc};
 
 /// An interval must end this long before the endpoint's newest masterchain block, so that every shardchain
@@ -181,23 +181,42 @@ pub struct Round {
     pub end: Option<u32>,
 }
 
-impl Round {
-    /// The position of `key` in the set's list.
-    pub fn position(&self, key: &UInt256) -> Result<usize> {
-        self.set.list.iter().position(|v| v.public_key.as_array() == key.as_slice()).with_context(|| format!("validator {} is not in the set of {}", key.to_hex_string(), utc(self.start)))
-    }
-}
-
-/// The first and the last masterchain block made from `from` to before `to`.
-pub fn pins(chain: &Graphql, from: u32, to: u32) -> Result<(Pin, Pin)> {
-    let (first, next, _) = chain.masterchain_at(from, to)?;
-    ensure!(next > first, "no masterchain block was made from {} to {}", utc(from), utc(to));
-    let ends = chain.masterchain_blocks(&[first, next - 1])?;
-    let pin = |seqno: u32, block: &Option<Block>| -> Result<Pin> {
-        let block = block.as_ref().with_context(|| format!("the endpoint lacks masterchain block {seqno}"))?;
-        Ok(Pin { seqno, hash: UInt256::from(block.hash.0) })
+/// The first and the last masterchain block made from `from` to before `to`, checked: the blocks on both edges
+/// bound the interval, and the endpoint holds every masterchain block in it. `pinned`: the blocks a complaint's
+/// evidence names, which must be those. Without them, the interval must end a minute or more before the endpoint's
+/// newest masterchain block, so that every shardchain block made in it has reached the endpoint. Two queries, one
+/// with `pinned`.
+pub fn pins(chain: &Graphql, from: u32, to: u32, pinned: Option<(&Pin, &Pin)>) -> Result<(Pin, Pin)> {
+    ensure!(from < to, "the interval ends before it starts");
+    let (first, last) = match pinned {
+        Some((first, last)) => (first.seqno, last.seqno),
+        None => {
+            let (first, next, newest) = chain.masterchain_at(from, to)?;
+            ensure!(newest >= to.saturating_add(SETTLED), "the interval must end {SETTLED} s or more before the endpoint's newest masterchain block, made {}", utc(newest));
+            ensure!(next > first, "no masterchain block was made from {} to {}", utc(from), utc(to));
+            (first, next - 1)
+        }
     };
-    Ok((pin(first, &ends[0])?, pin(next - 1, &ends[1])?))
+    let ends = chain.ends(first, last, from, to)?;
+    let [before, first_block, last_block, after] = &ends.edges;
+    let (Some(first_block), Some(last_block)) = (first_block, last_block) else {
+        anyhow::bail!("the endpoint lacks masterchain block {first} or {last}")
+    };
+    ensure!(
+        before.as_ref().is_some_and(|b| b.time < from) && first_block.time >= from,
+        "masterchain block {first} is not the first made at or after {}",
+        utc(from)
+    );
+    ensure!(last_block.time < to && after.as_ref().is_some_and(|b| b.time >= to), "masterchain block {last} is not the last made before {}", utc(to));
+    let found = (Pin { seqno: first, hash: UInt256::from(first_block.hash.0) }, Pin { seqno: last, hash: UInt256::from(last_block.hash.0) });
+    if let Some((pinned_first, pinned_last)) = pinned {
+        for (pinned, found) in [(pinned_first, &found.0), (pinned_last, &found.1)] {
+            ensure!(pinned == found, "masterchain block {} on the chain is not the one the evidence names", pinned.seqno);
+        }
+    }
+    let blocks = (last - first + 1) as u64;
+    ensure!(ends.mc_blocks == blocks, "the endpoint holds {} of the interval's {blocks} masterchain blocks, so it cannot count them", ends.mc_blocks);
+    Ok(found)
 }
 
 /// One round's part of a range: the round, and the count of each key counted in it, with the key's position in
@@ -225,10 +244,10 @@ pub fn count_range<'a>(
     cc: &CatchainConfig,
     elector: &StdAddr,
     counted: impl Fn(&HashBytes) -> bool,
-    from: u32,
-    to: u32,
+    (from, to): (u32, u32),
+    pinned: Option<(&Pin, &Pin)>,
 ) -> Result<(Vec<Part<'a>>, Count, u128)> {
-    let (first, last) = pins(chain, from, to)?;
+    let (first, last) = pins(chain, from, to, pinned)?;
     let mut parts = Vec::new();
     // made, all blocks, expected
     let (mut mc, mut shard) = ((0u32, 0u32, 0.0f64), (0u32, 0u32, 0.0f64));
@@ -238,25 +257,29 @@ pub fn count_range<'a>(
         if start >= end {
             continue;
         }
+        let at: Vec<usize> = round.set.list.iter().enumerate().filter(|(_, v)| counted(&v.public_key)).map(|(i, _)| i).collect();
+        if at.is_empty() {
+            parts.push(Part { round, counts: vec![], reward: 0 });
+            continue;
+        }
+        let keys: Vec<HashBytes> = at.iter().map(|i| round.set.list[*i].public_key).collect();
+        let t = tally(chain, elector, start, end, &keys)?;
         let mut counts = Vec::new();
-        for (at, v) in round.set.list.iter().enumerate().filter(|(_, v)| counted(&v.public_key)) {
-            let c = count(chain, round, cc, &UInt256::from(v.public_key.0), start, end, None)?;
-            let place = Place::of(&round.set, at, cc);
-            mc.0 += c.evidence.mc_made;
-            mc.2 += c.judged.mc_expected;
-            shard.0 += c.evidence.shard_made;
-            shard.2 += c.judged.shard_expected;
-            by_masterchain &= c.judged.by_masterchain;
-            chunks += c.judged.shard_expected * place.chunk;
-            counts.push((at, c));
+        for (i, (mc_made, shard_made)) in at.iter().zip(t.made.iter().copied()) {
+            let place = Place::of(&round.set, *i, cc);
+            let judged = place.judge(mc_made, t.mc_total, shard_made, t.shard_total);
+            mc.0 += mc_made;
+            mc.2 += judged.mc_expected;
+            shard.0 += shard_made;
+            shard.2 += judged.shard_expected;
+            by_masterchain &= judged.by_masterchain;
+            chunks += judged.shard_expected * place.chunk;
+            let evidence = Evidence { from: start, to: end, first: first.clone(), last: last.clone(), mc_made, mc_total: t.mc_total, shard_made, shard_total: t.shard_total };
+            counts.push((*i, Count { evidence, judged }));
         }
-        let mut earned = 0;
-        if let Some((_, c)) = counts.first() {
-            mc.1 += c.evidence.mc_total;
-            shard.1 += c.evidence.shard_total;
-            earned = reward(round, counts.iter().map(|(at, _)| *at), chain.fees(elector, start, end)?);
-        }
-        parts.push(Part { round, counts, reward: earned });
+        mc.1 += t.mc_total;
+        shard.1 += t.shard_total;
+        parts.push(Part { round, counts, reward: reward(round, at, t.fees) });
     }
     ensure!(parts.iter().any(|p| !p.counts.is_empty()), "the validator was in no set from {} to {}", utc(from), utc(to));
     let chunk = if shard.2 > 0.0 { chunks / shard.2 } else { 1.0 };
@@ -311,17 +334,16 @@ pub fn count_all(
     }
     let mut order: Vec<Whose> = Vec::new();
     let mut sums: Vec<Sum> = Vec::new();
-    let (mut first, mut last, mut mc_all, mut shard_all) = (None, None, 0u32, 0u32);
+    let (first, last) = pins(chain, from, to, None)?;
+    let (mut mc_all, mut shard_all) = (0u32, 0u32);
     for round in rounds {
         let (start, end) = (from.max(round.start), round.end.map_or(to, |end| to.min(end)));
         if start >= end {
             continue;
         }
         let keys: Vec<HashBytes> = round.set.list.iter().map(|v| v.public_key).collect();
-        let tally = tally(chain, round, start, end, None, &keys)?;
-        let fees = chain.fees(elector, start, end)?;
-        first.get_or_insert(tally.first.clone());
-        last = Some(tally.last.clone());
+        let tally = tally(chain, elector, start, end, &keys)?;
+        let fees = tally.fees;
         mc_all += tally.mc_total;
         shard_all += tally.shard_total;
         let mut seen: Vec<usize> = Vec::new();
@@ -355,7 +377,7 @@ pub fn count_all(
             s.shard_only |= place.mc_share == 0.0;
         }
     }
-    let (Some(first), Some(last)) = (first, last) else { anyhow::bail!("no validator set covers {} to {}", utc(from), utc(to)) };
+    ensure!(!order.is_empty(), "no validator set covers {} to {}", utc(from), utc(to));
     let range = Evidence { from, to, first: first.clone(), last: last.clone(), mc_made: 0, mc_total: mc_all, shard_made: 0, shard_total: shard_all };
     let mut rows: Vec<Row> = order
         .into_iter()
@@ -408,80 +430,39 @@ pub struct Count {
     pub judged: Judged,
 }
 
-/// A part of a round counted for some keys: its first and last masterchain blocks, all blocks on each chain,
-/// and each key's, in the order the keys were given.
+/// A round's part counted for some keys: all blocks on each chain, each key's in the order the keys were given, and
+/// the fees the elector took meanwhile, in nanotokens.
 pub struct Tally {
-    pub first: Pin,
-    pub last: Pin,
     pub mc_total: u32,
     pub shard_total: u32,
     pub made: Vec<(u32, u32)>,
+    pub fees: u128,
 }
 
 /// How many keys one query counts.
-const KEYS_PER_QUERY: usize = 20;
+pub const KEYS_PER_QUERY: usize = 20;
 
-/// Counts the blocks `keys` made from `from` to before `to` within `round`. `pins`: the masterchain blocks a
-/// complaint's evidence names, which must be the interval's first and last.
-pub fn tally(chain: &Graphql, round: &Round, from: u32, to: u32, pins: Option<(&Pin, &Pin)>, keys: &[HashBytes]) -> Result<Tally> {
-    ensure!(from < to, "the interval ends before it starts");
-    ensure!(from >= round.start && round.end.is_none_or(|end| to <= end), "the interval is not within the round of the set of {}", utc(round.start));
-    let (first, last) = match pins {
-        Some((first, last)) => (first.seqno, last.seqno),
-        None => {
-            let (first, next, newest) = chain.masterchain_at(from, to)?;
-            ensure!(newest >= to.saturating_add(SETTLED), "the interval must end {SETTLED} s or more before the endpoint's newest masterchain block, made {}", utc(newest));
-            ensure!(next > first, "no masterchain block was made from {} to {}", utc(from), utc(to));
-            (first, next - 1)
-        }
-    };
+/// Counts the blocks `keys` made from `from` to before `to`: one query per 20 keys, the first of which also counts
+/// all blocks and sums the fees the masterchain handed `elector`.
+pub fn tally(chain: &Graphql, elector: &StdAddr, from: u32, to: u32, keys: &[HashBytes]) -> Result<Tally> {
+    let small = |n: u64| u32::try_from(n).context("a count past 2^32");
     let mut made = Vec::with_capacity(keys.len());
     let mut totals = None;
-    for chunk in keys.chunks(KEYS_PER_QUERY).chain(keys.is_empty().then_some(&[][..])) {
-        let counted = chain.count_blocks(first, last, from, to, chunk)?;
-        made.extend(counted.made.iter().copied());
-        if totals.is_none() {
-            totals = Some(counted);
-        }
+    for (i, chunk) in keys.chunks(KEYS_PER_QUERY).enumerate() {
+        let counted = chain.count_blocks(from, to, chunk, (i == 0).then_some(elector))?;
+        made.extend(counted.made);
+        totals = totals.or(counted.totals);
     }
-    let counted = totals.expect("one query at least");
-    let [before, first_block, last_block, after] = &counted.edges;
-    let (Some(first_block), Some(last_block)) = (first_block, last_block) else {
-        anyhow::bail!("the endpoint lacks masterchain block {first} or {last}")
-    };
-    ensure!(
-        before.as_ref().is_some_and(|b| b.time < from) && first_block.time >= from,
-        "masterchain block {first} is not the first made at or after {}",
-        utc(from)
-    );
-    ensure!(last_block.time < to && after.as_ref().is_some_and(|b| b.time >= to), "masterchain block {last} is not the last made before {}", utc(to));
-    let first = Pin { seqno: first, hash: UInt256::from(first_block.hash.0) };
-    let last = Pin { seqno: last, hash: UInt256::from(last_block.hash.0) };
-    if let Some((pinned_first, pinned_last)) = pins {
-        for (pinned, found) in [(pinned_first, &first), (pinned_last, &last)] {
-            ensure!(pinned == found, "masterchain block {} on the chain is not the one the evidence names", pinned.seqno);
-        }
+    if keys.is_empty() {
+        totals = chain.count_blocks(from, to, &[], Some(elector))?.totals;
     }
-    let blocks = (last.seqno - first.seqno + 1) as u64;
-    ensure!(counted.mc_total == blocks, "the endpoint holds {} of the interval's {blocks} masterchain blocks, so it cannot count them", counted.mc_total);
-    let small = |n: u64| u32::try_from(n).context("a count past 2^32");
+    let (mc, shard, fees) = totals.expect("the first query counts all blocks");
     Ok(Tally {
-        first,
-        last,
-        mc_total: small(counted.mc_total)?,
-        shard_total: small(counted.shard_total)?,
-        made: made.into_iter().map(|(mc, shard)| Ok((small(mc)?, small(shard)?))).collect::<Result<_>>()?,
+        mc_total: small(mc)?,
+        shard_total: small(shard)?,
+        made: made.into_iter().map(|(m, s)| Ok((small(m)?, small(s)?))).collect::<Result<_>>()?,
+        fees,
     })
-}
-
-/// Counts the blocks `key` made from `from` to before `to` within `round`, judged by its place in the set.
-pub fn count(chain: &Graphql, round: &Round, cc: &CatchainConfig, key: &UInt256, from: u32, to: u32, pins: Option<(&Pin, &Pin)>) -> Result<Count> {
-    let at = round.position(key)?;
-    let tally = tally(chain, round, from, to, pins, &[HashBytes(*key.as_slice())])?;
-    let (mc_made, shard_made) = tally.made[0];
-    let evidence = Evidence { from, to, first: tally.first, last: tally.last, mc_made, mc_total: tally.mc_total, shard_made, shard_total: tally.shard_total };
-    let judged = Place::of(&round.set, at, cc).judge(evidence.mc_made, evidence.mc_total, evidence.shard_made, evidence.shard_total);
-    Ok(Count { evidence, judged })
 }
 
 impl Count {

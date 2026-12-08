@@ -116,9 +116,6 @@ pub struct Part<'a> {
     pub fees: u128,
 }
 
-/// How many keys one query reads.
-const KEYS_PER_QUERY: usize = 20;
-
 /// The versions of every key of each round's part of `from..to`, with the fees the elector took meanwhile.
 pub fn parts<'a>(chain: &Graphql, rounds: &'a [Round], elector: &StdAddr, version: u32, from: u32, to: u32) -> Result<Vec<Part<'a>>> {
     let mut parts = Vec::new();
@@ -129,12 +126,15 @@ pub fn parts<'a>(chain: &Graphql, rounds: &'a [Round], elector: &StdAddr, versio
         }
         let keys: Vec<HashBytes> = round.set.list.iter().map(|v| v.public_key).collect();
         let mut seen = Vec::with_capacity(keys.len());
-        for chunk in keys.chunks(KEYS_PER_QUERY) {
-            seen.extend(chain.versions(start, end, chunk)?.into_iter().map(|(blocks, lowest, highest)| Seen { blocks, lowest, highest }));
+        let mut fees = 0;
+        for (i, chunk) in keys.chunks(count::KEYS_PER_QUERY).enumerate() {
+            let (versions, sum) = chain.versions(start, end, chunk, (i == 0).then_some(elector))?;
+            seen.extend(versions.into_iter().map(|(blocks, lowest, highest)| Seen { blocks, lowest, highest }));
+            fees += sum.unwrap_or(0);
         }
         let newer: u128 = round.set.list.iter().zip(&seen).filter(|(_, s)| s.highest.is_some_and(|h| h >= version)).map(|(v, _)| v.weight as u128).sum();
         let newer = newer as f64 / (round.set.total_weight as f64).max(1.0);
-        parts.push(Part { round, seen, newer, fees: chain.fees(elector, start, end)? });
+        parts.push(Part { round, seen, newer, fees });
     }
     ensure!(!parts.is_empty(), "no validator set covers {} to {}", utc(from), utc(to));
     Ok(parts)
@@ -180,9 +180,10 @@ pub fn tally(parts: &[Part], counted: impl Fn(&HashBytes) -> bool, version: u32)
     (t, each)
 }
 
-/// The evidence for the keys `counted` over `from..to`, pinned to its first and last masterchain blocks.
-pub fn evidence(chain: &Graphql, t: &Tally, version: u32, from: u32, to: u32) -> Result<Versions> {
-    let (first, last) = count::pins(chain, from, to)?;
+/// The evidence for the keys `counted` over `from..to`, pinned to its first and last masterchain blocks; `pinned`:
+/// the blocks a complaint's evidence names, which must be those.
+pub fn evidence(chain: &Graphql, t: &Tally, version: u32, from: u32, to: u32, pinned: Option<(&Pin, &Pin)>) -> Result<Versions> {
+    let (first, last) = count::pins(chain, from, to, pinned)?;
     Ok(Versions { from, to, first, last, version, rounds: t.rounds, behind: t.behind, silent: t.silent, highest: t.seen.highest.unwrap_or(0) })
 }
 

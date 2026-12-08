@@ -494,10 +494,9 @@ fn recount(view: &View, chain: &Graphql, c: &Complaint, claimed: &Evidence, owne
         &view.cfg.catchain()?,
         &view.cfg.elector_address()?,
         |key| *key == accused || whose.holds(key, &owners),
-        claimed.from,
-        claimed.to,
+        (claimed.from, claimed.to),
+        Some((&claimed.first, &claimed.last)),
     )?;
-    ensure!(count.evidence.first == claimed.first && count.evidence.last == claimed.last, "the masterchain blocks on the chain are not the ones the evidence names");
     Ok((count, earned))
 }
 
@@ -505,7 +504,7 @@ fn recount(view: &View, chain: &Graphql, c: &Complaint, claimed: &Evidence, owne
 fn ask_recount(view: &View, c: &Complaint, yes: bool) -> Result<()> {
     let interval = Evidence::read(&c.description).map(|e| (e.from, e.to)).or_else(|| version::Versions::read(&c.description).map(|v| (v.from, v.to)));
     match interval {
-        Some((from, to)) => long_range(from, to, view.cfg.election_timing()?.elected_for, 6, yes),
+        Some((from, to)) => long_range(from, to, view.cfg.election_timing()?.elected_for, 2, yes),
         None => Ok(()),
     }
 }
@@ -520,8 +519,7 @@ fn recount_versions(view: &View, chain: &Graphql, c: &Complaint, claimed: &versi
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
     let parts = version::parts(chain, &rounds, &view.cfg.elector_address()?, claimed.version, claimed.from, claimed.to)?;
     let (t, _) = version::tally(&parts, |key| *key == accused || whose.holds(key, &owners), claimed.version);
-    let found = version::evidence(chain, &t, claimed.version, claimed.from, claimed.to)?;
-    ensure!(found.first == claimed.first && found.last == claimed.last, "the masterchain blocks on the chain are not the ones the evidence names");
+    let found = version::evidence(chain, &t, claimed.version, claimed.from, claimed.to, Some((&claimed.first, &claimed.last)))?;
     Ok((found, t.reward))
 }
 
@@ -533,7 +531,9 @@ fn count_blocks(net: &Net, validator: Option<&str>, from: &str, to: &str, reason
     let interval = Interval::of(chain, from, to)?;
     let cfg = net.config()?;
     let elected_for = cfg.election_timing()?.elected_for;
-    long_range(interval.from, interval.to, elected_for, if validator.is_some() { 5 } else { 7 }, yes)?;
+    // reads a round: its bids and its count, and for every validator one count per 20 keys
+    let per_round = if validator.is_some() { 2 } else { 1 + (cfg.current_vset()?.list.len() as u32).div_ceil(count::KEYS_PER_QUERY as u32) };
+    long_range(interval.from, interval.to, elected_for, per_round, yes)?;
     let pasts = history::rounds(chain, elected_for, interval.from, interval.to)?;
     let owners = history::owners(chain, &cfg, &pasts)?;
     if let Some(version) = version {
@@ -545,7 +545,7 @@ fn count_blocks(net: &Net, validator: Option<&str>, from: &str, to: &str, reason
     let whose = history::Whose::find(validator, &pasts, &owners)?;
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
     let elector = cfg.elector_address()?;
-    let (parts, total, earned) = count::count_range(chain, &rounds, &cfg.catchain()?, &elector, |key| whose.holds(key, &owners), interval.from, interval.to)?;
+    let (parts, total, earned) = count::count_range(chain, &rounds, &cfg.catchain()?, &elector, |key| whose.holds(key, &owners), (interval.from, interval.to), None)?;
     interval.check(&total.evidence)?;
     let held: Vec<_> = parts.iter().filter(|p| !p.counts.is_empty()).collect();
     let mut lines = Vec::new();
@@ -614,7 +614,7 @@ fn count_versions(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pas
     let whose = validator.map(|v| history::Whose::find(v, &pasts, owners)).transpose()?;
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
     let parts = version::parts(chain, &rounds, &cfg.elector_address()?, version, interval.from, interval.to)?;
-    let (first, last) = count::pins(chain, interval.from, interval.to)?;
+    let (first, last) = count::pins(chain, interval.from, interval.to, None)?;
     interval.check_pins(&first, &last)?;
     let span = format!("from {} to {} (masterchain blocks {} to {})", utc(interval.from), utc(interval.to), first.seqno, last.seqno);
     let newer = |p: &version::Part| format!("{:.0}%", p.newer * 100.0);

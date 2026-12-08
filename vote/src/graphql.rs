@@ -271,16 +271,22 @@ pub struct Block {
     pub time: u32,
 }
 
-/// Blocks counted over an interval: masterchain blocks by sequence number, shardchain blocks by time.
+/// An interval's ends: the masterchain blocks just before its first, its first, its last and just after its last
+/// (`None` where the endpoint holds none), and how many masterchain blocks it holds made in the interval.
+#[derive(Debug)]
+pub struct Ends {
+    pub edges: [Option<Block>; 4],
+    pub mc_blocks: u64,
+}
+
+/// Blocks counted over a part of an interval, by their own time: each key's on each chain and, where asked, all
+/// of them and the fees the masterchain handed the elector meanwhile.
 #[derive(Debug)]
 pub struct Counted {
-    /// the masterchain blocks just before the first, the first, the last and just after the last; `None`
-    /// where the endpoint holds none
-    pub edges: [Option<Block>; 4],
-    pub mc_total: u64,
-    pub shard_total: u64,
     /// each key's masterchain and shardchain blocks, in the order the keys were given
     pub made: Vec<(u64, u64)>,
+    /// all masterchain and shardchain blocks, and the fees, in nanotokens
+    pub totals: Option<(u64, u64, u128)>,
 }
 
 const MASTERCHAIN: &str = r#"workchain: -1, shard: "8000000000000000""#;
@@ -419,10 +425,10 @@ impl Graphql {
     }
 
     /// Each of `keys`' blocks made from `from` to before `to`, on every chain: how many, and the lowest and the
-    /// highest version of the node that made them (`gen_software_version`); no versions without blocks. One
-    /// query.
-    pub fn versions(&self, from: u32, to: u32, keys: &[HashBytes]) -> Result<Vec<KeyVersions>> {
-        let fields: Vec<String> = keys
+    /// highest version of the node that made them (`gen_software_version`); no versions without blocks. With
+    /// `elector`, also the fees the masterchain handed it meanwhile. One query.
+    pub fn versions(&self, from: u32, to: u32, keys: &[HashBytes], elector: Option<&StdAddr>) -> Result<(Vec<KeyVersions>, Option<u128>)> {
+        let mut fields: Vec<String> = keys
             .iter()
             .enumerate()
             .map(|(i, key)| {
@@ -432,6 +438,12 @@ impl Graphql {
                 )
             })
             .collect();
+        if let Some(elector) = elector {
+            let zero = format!("-1:{}", "0".repeat(64));
+            fields.push(format!(
+                "f: aggregateMessages(filter: {{src: {{eq: \"{zero}\"}}, dst: {{eq: \"{elector}\"}}, created_at: {{ge: {from}, lt: {to}}}}}, fields: [{{field: \"value\", fn: SUM}}])"
+            ));
+        }
         let data = self.query(&format!("{{ {} }}", fields.join(" ")), serde_json::json!({}))?;
         let version = |v: &serde_json::Value| -> Result<Option<u32>> {
             match v.as_str() {
@@ -439,26 +451,21 @@ impl Graphql {
                 _ => Ok(None),
             }
         };
-        (0..keys.len())
+        let seen = (0..keys.len())
             .map(|i| {
                 let v = data.pointer(&format!("/v{i}")).and_then(|v| v.as_array()).with_context(|| format!("GraphQL: no versions v{i}"))?;
                 let count = v.first().and_then(|c| c.as_str()).context("GraphQL: no count of blocks")?.parse()?;
                 Ok((count, version(&v[1])?, version(&v[2])?))
             })
-            .collect()
-    }
-
-    /// The fees the masterchain handed `elector` from `from` to before `to`: the transfers from the zero
-    /// address that it adds to the active set's bonuses, in nanotokens. The server sums them.
-    pub fn fees(&self, elector: &StdAddr, from: u32, to: u32) -> Result<u128> {
-        let zero = format!("-1:{}", "0".repeat(64));
-        let query = format!(
-            "{{ f: aggregateMessages(filter: {{src: {{eq: \"{zero}\"}}, dst: {{eq: \"{elector}\"}}, created_at: {{ge: {from}, lt: {to}}}}}, \
-             fields: [{{field: \"value\", fn: SUM}}]) }}"
-        );
-        let data = self.query(&query, serde_json::json!({}))?;
-        let sum = data.pointer("/f/0").and_then(|v| v.as_str()).context("GraphQL: no sum of fees")?;
-        Ok(if sum.is_empty() { 0 } else { sum.parse()? })
+            .collect::<Result<_>>()?;
+        let fees = match elector {
+            Some(_) => {
+                let sum = data.pointer("/f/0").and_then(|v| v.as_str()).context("GraphQL: no sum of fees")?;
+                Some(if sum.is_empty() { 0 } else { sum.parse()? })
+            }
+            None => None,
+        };
+        Ok((seen, fees))
     }
 
     /// When the masterchain blocks `seqnos` were made; `None` for one the endpoint does not hold. One query.
@@ -482,32 +489,17 @@ impl Graphql {
             .collect()
     }
 
-    /// Counts the masterchain blocks `first..=last` and the shardchain blocks made from `from` to before
-    /// `to`, all of them and those each of `keys` made, with the masterchain blocks on the edges: one query.
-    /// The server counts; no block is fetched.
-    pub fn count_blocks(&self, first: u32, last: u32, from: u32, to: u32, keys: &[HashBytes]) -> Result<Counted> {
+    /// The masterchain blocks `first - 1`, `first`, `last` and `last + 1`, and how many masterchain blocks were
+    /// made from `from` to before `to`: one query.
+    pub fn ends(&self, first: u32, last: u32, from: u32, to: u32) -> Result<Ends> {
         ensure!(first > 0 && first <= last, "no masterchain block to count");
         let block = |name: &str, seq_no: u32| format!("{name}: block_by_seq_no({MASTERCHAIN}, seq_no: {seq_no}) {{ hash gen_utime }}");
-        let mc = format!("workchain_id: {{eq: -1}}, seq_no: {{ge: {first}, le: {last}}}");
-        let shard = format!("workchain_id: {{ne: -1}}, gen_utime: {{ge: {from}, lt: {to}}}");
-        let count = |name: &str, filter: &str| format!("{name}: aggregateBlocks(filter: {{{filter}}}, fields: [{{fn: COUNT}}])");
-        let made: Vec<String> = keys
-            .iter()
-            .enumerate()
-            .flat_map(|(i, key)| {
-                let by = format!(r#", created_by: {{eq: "{key}"}}"#);
-                [count(&format!("m{i}"), &format!("{mc}{by}")), count(&format!("s{i}"), &format!("{shard}{by}"))]
-            })
-            .collect();
         let query = format!(
-            "{{ blockchain {{ {} {} {} {} }} {} {} {} }}",
+            "{{ blockchain {{ {} {} {} {} }} mc: aggregateBlocks(filter: {{workchain_id: {{eq: -1}}, gen_utime: {{ge: {from}, lt: {to}}}}}, fields: [{{fn: COUNT}}]) }}",
             block("before", first - 1),
             block("first", first),
             block("last", last),
             block("after", last + 1),
-            count("mc", &mc),
-            count("shard", &shard),
-            made.join(" "),
         );
         let data = self.query(&query, serde_json::json!({}))?;
         let edge = |name: &str| -> Result<Option<Block>> {
@@ -517,14 +509,46 @@ impl Graphql {
                 time: u32::try_from(b["gen_utime"].as_u64().context("a block without gen_utime")?)?,
             }))
         };
+        Ok(Ends {
+            edges: [edge("before")?, edge("first")?, edge("last")?, edge("after")?],
+            mc_blocks: data.pointer("/mc/0").and_then(|v| v.as_str()).context("GraphQL: no count of masterchain blocks")?.parse()?,
+        })
+    }
+
+    /// Counts the blocks each of `keys` made from `from` to before `to`, on each chain, by the blocks' own time;
+    /// with `elector`, also all blocks and the fees the masterchain handed it. One query; the server counts and
+    /// no block is fetched.
+    pub fn count_blocks(&self, from: u32, to: u32, keys: &[HashBytes], elector: Option<&StdAddr>) -> Result<Counted> {
+        let mc = format!("workchain_id: {{eq: -1}}, gen_utime: {{ge: {from}, lt: {to}}}");
+        let shard = format!("workchain_id: {{ne: -1}}, gen_utime: {{ge: {from}, lt: {to}}}");
+        let count = |name: &str, filter: &str| format!("{name}: aggregateBlocks(filter: {{{filter}}}, fields: [{{fn: COUNT}}])");
+        let mut fields: Vec<String> = keys
+            .iter()
+            .enumerate()
+            .flat_map(|(i, key)| {
+                let by = format!(r#", created_by: {{eq: "{key}"}}"#);
+                [count(&format!("m{i}"), &format!("{mc}{by}")), count(&format!("s{i}"), &format!("{shard}{by}"))]
+            })
+            .collect();
+        if let Some(elector) = elector {
+            let zero = format!("-1:{}", "0".repeat(64));
+            fields.push(count("mc", &mc));
+            fields.push(count("shard", &shard));
+            fields.push(format!(
+                "f: aggregateMessages(filter: {{src: {{eq: \"{zero}\"}}, dst: {{eq: \"{elector}\"}}, created_at: {{ge: {from}, lt: {to}}}}}, fields: [{{field: \"value\", fn: SUM}}])"
+            ));
+        }
+        let data = self.query(&format!("{{ {} }}", fields.join(" ")), serde_json::json!({}))?;
         let total = |name: &str| -> Result<u64> {
             Ok(data.pointer(&format!("/{name}/0")).and_then(|v| v.as_str()).with_context(|| format!("GraphQL: no count {name}"))?.parse()?)
         };
+        let fees = || -> Result<u128> {
+            let sum = data.pointer("/f/0").and_then(|v| v.as_str()).context("GraphQL: no sum of fees")?;
+            Ok(if sum.is_empty() { 0 } else { sum.parse()? })
+        };
         Ok(Counted {
-            edges: [edge("before")?, edge("first")?, edge("last")?, edge("after")?],
-            mc_total: total("mc")?,
-            shard_total: total("shard")?,
             made: (0..keys.len()).map(|i| Ok((total(&format!("m{i}"))?, total(&format!("s{i}"))?))).collect::<Result<_>>()?,
+            totals: if elector.is_some() { Some((total("mc")?, total("shard")?, fees()?)) } else { None },
         })
     }
 }

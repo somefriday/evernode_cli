@@ -89,34 +89,33 @@ Commands: [`complaint count`](../complaint/count.md), and the recount in
 3. `--validator`: an address, or its start with 8 hex digits or more, follows the keys its owner
    held, a proxy standing for its DePool. A key follows its owner's keys, or itself alone where no
    bid names its owner (`history::Whose`).
-4. For each round's part of the interval in which a followed key is in the set, steps 5 to 9.
-5. The endpoint gives the first masterchain block made at or after the part's start, the first at or
-   after its end, and its newest block. The part must end 60 s or more before the newest one, so
-   that every shardchain block made in it has reached the endpoint. Its masterchain blocks run from
-   the first to the one before the second.
-6. One query has the server count the part's masterchain blocks by sequence number and its
-   shardchain blocks by their own time: all of them, and those whose `created_by` is the key. It
-   also reads the masterchain blocks on both edges. No block is fetched.
-7. The edges must hold: the block before the first was made before the part's start, the block
-   after the last at or after its end. The endpoint must hold every masterchain block of the part. A
-   range of blocks must start and end on its blocks: one made in the same second as its neighbour
-   cannot end it. Otherwise the count is refused.
-8. The share, from the round's set and param 28:
+4. The interval's ends, once (`count::pins`): the endpoint gives the first masterchain block made at
+   or after `--from`, the first at or after `--to`, and its newest block; the interval must end 60 s
+   or more before the newest one, so that every shardchain block made in it has reached the
+   endpoint. One query reads the blocks on both edges, which must bound the interval, and counts the
+   masterchain blocks made in it: the endpoint must hold every one. A range of blocks must start and
+   end on its blocks: one made in the same second as its neighbour cannot end it. A recount takes
+   the blocks its evidence pins instead, which must be these. Otherwise the count is refused.
+5. For each round's part of the interval in which a followed key is in the set, steps 6 to 8.
+6. One query per 20 keys has the server count the part's blocks by their own time, on each chain:
+   those whose `created_by` is each key, and in the first query all of them and the fees of step 10
+   (`count::tally`, `Graphql::count_blocks`). No block is fetched.
+7. The share, from the round's set and param 28:
    - masterchain: 1/`main` for each of the set's first `main` validators, 0 for the others. On
      mainnet `main` is the whole set.
    - shardchains: the chance to be drawn into a shard's group of `shard_validators_num`, drawn one
      by one by weight as ever-node draws them (from the validators after the first `main` when
      `isolate_mc_validators` is set), divided by the group's size. It is computed exactly, so every
      voter gets the same number.
-9. Each part's counts, its share times all blocks (the expected blocks), and what was missed: the
+8. Each part's counts, its share times all blocks (the expected blocks), and what was missed: the
    expected less the made.
-10. The sums over the parts, judged as one count: the estimate, below (`count::count_range`,
-    `rule::judged`). Over more than one round the output has a line per round, then the sums.
-11. The reward: for each part, the fees the elector received from the zero address then, which it
-    adds to the validating set's bonuses and pays out by stake (`Graphql::fees`), times the keys'
+9. The sums over the parts, judged as one count: the estimate, below (`count::count_range`,
+   `rule::judged`). Over more than one round the output has a line per round, then the sums.
+10. The reward: for each part, the fees the elector received from the zero address then, which it
+    adds to the validating set's bonuses and pays out by stake (in the query of step 6), times the keys'
     weight over the set's total weight (`count::reward`); a set's weights are in proportion to its
     stakes. The eighth of the elector's reserve a set gets when it starts is left out.
-12. Without `--validator`, every key of each round's set is counted, 20 keys to a query
+11. Without `--validator`, every key of each round's set is counted, 20 keys to a query
     (`count::tally`), and the counts and rewards are summed by owner as step 2 names them, a key no
     bid names on its own (`count::count_all`). The rows go worst first, by the part of the share made
     on the chain each is judged by.
@@ -169,12 +168,13 @@ version reports, as mainnet's does.
 
 1. Rounds, owners and the validator as in steps 1 to 3 above.
 2. For each round's part, one query per 20 keys reads, for every key of the set, how many blocks it
-   made on any chain and the lowest and highest version among them (`Graphql::versions`).
+   made on any chain and the lowest and highest version among them, the first also the fees
+   (`Graphql::versions`).
 3. The part of the set's weight whose highest version is N or newer: the context in each round's
    line and the table's head.
 4. A round of the validator is behind when its blocks' highest version is below N, and without blocks
    when it made none. Several keys of one owner in one set count together.
-5. The reward as in step 11. There is no estimate: the counts are for validators to judge.
+5. The reward as in step 10. There is no estimate: the counts are for validators to judge.
 6. Without `--validator`, every owner, the most rounds behind first.
 
 Its evidence: one cell of 784 bits, `node_versions#45764e56 from:uint32 to:uint32 first:uint32
