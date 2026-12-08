@@ -9,10 +9,10 @@ use ever_block::{Cell, SliceData, UInt256};
 use tycho_types::models::CatchainConfig;
 use tycho_types::prelude::HashBytes;
 
-use super::rule::{Judged, Place, Estimate};
+use super::rule::{Estimate, Judged, Place};
 use crate::config::{ConfigAccount, ValidatorSet};
 use crate::graphql::Graphql;
-use crate::timeline::utc;
+use crate::timeline::{parse_when, utc};
 
 /// An interval must end this long before the endpoint's newest masterchain block, so that every shardchain
 /// block made in it has reached the endpoint's database.
@@ -84,6 +84,86 @@ impl Evidence {
     /// The interval and its masterchain blocks.
     pub fn interval(&self) -> String {
         format!("from {} to {} (masterchain blocks {} to {})", utc(self.from), utc(self.to), self.first.seqno, self.last.seqno)
+    }
+}
+
+/// One end of an interval as the flags give it: a time, or a masterchain block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum When {
+    Time(u32),
+    Block(u32),
+}
+
+impl When {
+    /// A UTC date (its midnight) or time, or a masterchain block number. Read before anything else is.
+    pub fn parse(text: &str, flag: &str) -> Result<Self> {
+        let text = text.trim();
+        if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(When::Block(text.parse().map_err(|_| anyhow::anyhow!("{flag}: {text} is not a masterchain block number"))?));
+        }
+        parse_when(text).map(When::Time).map_err(|e| anyhow::anyhow!("{flag}: {e}, or a masterchain block number"))
+    }
+
+    /// `--from` and `--to` read, and in order where that shows without the chain: two times, or two blocks.
+    pub fn flags(from: &str, to: &str) -> Result<(Self, Self)> {
+        let (from, to) = (When::parse(from, "--from")?, When::parse(to, "--to")?);
+        match (from, to) {
+            (When::Time(a), When::Time(b)) => ensure!(a < b, "--to must come after --from"),
+            (When::Block(a), When::Block(b)) => ensure!(a <= b, "--to must not name a block before --from's"),
+            _ => {}
+        }
+        Ok((from, to))
+    }
+}
+
+/// An interval in whole seconds. Blocks become times: the first block's, and the one after the last's, so both
+/// end blocks are in it.
+pub struct Interval {
+    pub from: u32,
+    pub to: u32,
+    blocks: (Option<u32>, Option<u32>),
+}
+
+impl Interval {
+    pub fn of(chain: &Graphql, from: When, to: When) -> Result<Self> {
+        let wanted: Vec<u32> = [from, to]
+            .iter()
+            .zip([0, 1])
+            .filter_map(|(when, after)| match when {
+                When::Block(n) => Some(n + after),
+                When::Time(_) => None,
+            })
+            .collect();
+        let mut times = if wanted.is_empty() { vec![] } else { chain.masterchain_times(&wanted)? }.into_iter().zip(wanted);
+        let mut time = |when: When| -> Result<u32> {
+            match when {
+                When::Time(t) => Ok(t),
+                When::Block(_) => {
+                    let (t, n) = times.next().expect("one time per block asked");
+                    t.with_context(|| format!("the endpoint holds no masterchain block {n}"))
+                }
+            }
+        };
+        let (start, end) = (time(from)?, time(to)?);
+        ensure!(start < end, "--to must come after --from");
+        let block = |when: When| match when {
+            When::Block(n) => Some(n),
+            When::Time(_) => None,
+        };
+        Ok(Self { from: start, to: end, blocks: (block(from), block(to)) })
+    }
+
+    /// The count starts and ends on the blocks the flags name: not so where one shares its second with a
+    /// neighbour, since an interval is counted in whole seconds.
+    pub fn check(&self, evidence: &Evidence) -> Result<()> {
+        let shares = |n: u32| format!("masterchain block {n} was made in the same second as its neighbour, and an interval is counted in whole seconds: name another block, or a time");
+        if let Some(first) = self.blocks.0 {
+            ensure!(evidence.first.seqno == first, shares(first));
+        }
+        if let Some(last) = self.blocks.1 {
+            ensure!(evidence.last.seqno == last, shares(last));
+        }
+        Ok(())
     }
 }
 
@@ -248,6 +328,28 @@ mod tests {
             shard_made: 3,
             shard_total: 1_215,
         }
+    }
+
+    #[test]
+    fn an_end_is_a_date_a_time_or_a_block() {
+        assert_eq!(When::parse(" 64388506 ", "--from").unwrap(), When::Block(64_388_506));
+        assert_eq!(When::parse("2026-12-08", "--from").unwrap(), When::Time(1_796_688_000));
+        assert_eq!(When::parse("2026-12-08T15:00:00Z", "--to").unwrap(), When::Time(1_796_742_000));
+        let wrong = When::parse("yesterday", "--from").unwrap_err().to_string();
+        assert!(wrong.starts_with("--from: ") && wrong.ends_with(", or a masterchain block number"), "{wrong}");
+    }
+
+    #[test]
+    fn a_block_range_starts_and_ends_on_its_blocks() {
+        let blocks = Interval { from: 1_796_730_000, to: 1_796_733_600, blocks: (Some(64_384_710), Some(64_385_869)) };
+        let mut found = evidence();
+        blocks.check(&found).unwrap();
+        // a neighbour made in the same second moves an end
+        found.first.seqno -= 1;
+        let refused = blocks.check(&found).unwrap_err().to_string();
+        assert!(refused.starts_with("masterchain block 64384710 was made in the same second as its neighbour"), "{refused}");
+        // times are what they are
+        Interval { blocks: (None, None), ..blocks }.check(&found).unwrap();
     }
 
     #[test]

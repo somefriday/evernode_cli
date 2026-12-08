@@ -100,9 +100,9 @@ $B burn     --net NET                      # run --burn
 $B follow   --net NET --proposal H [--dry-run]   # one pass for evernode's schedule: JSON lines on stdout
 $B complaint --net NET list                # the complaints of every election whose stakes the elector holds
 $B complaint --net NET show HASH           # one complaint: the accused, the fine, the reward, the votes, its evidence recounted
-$B complaint --net NET count --validator KEY --from TIME --to TIME   # a validator's blocks against its share, with an estimate
+$B complaint --net NET count --validator KEY --from WHEN --to WHEN   # a validator's blocks against its share, with an estimate
 $B complaint --net NET simulate --validator KEY --fine-share 10   # a complaint played to its end on a copy of the elector
-$B complaint --net NET file --validator KEY --from TIME --to TIME --fine-share 10   # files it, paid by the net file's payer
+$B complaint --net NET file --validator KEY --from WHEN --to WHEN --fine-share 10   # files it, paid by the net file's payer
 $B complaint --net NET vote HASH          # votes with the net file's keys, carried by its relay wallet
 $B complaint --net NET collect            # the payer's credit in the elector, paid out
 $B dictator-ping --net NET [--keys K] [--expect accepted|rejected]   # does a key still command the config? (or: not delivered)

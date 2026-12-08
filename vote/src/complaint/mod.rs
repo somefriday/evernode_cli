@@ -26,8 +26,8 @@ use crate::elector::answers;
 use crate::elector::storage::{self, Complaint, Past, Storage};
 use crate::graphql::Graphql;
 use crate::node::Net;
-use crate::timeline::{parse_utc, span, utc};
-use count::{Count, Evidence, Round};
+use crate::timeline::{span, utc};
+use count::{Count, Evidence, Interval, Round, When};
 use simulate::{Outcome, Plan};
 
 #[derive(Subcommand)]
@@ -44,10 +44,10 @@ pub enum Cmd {
         /// the validator's public key, or its first 8 hex digits or more
         #[arg(long)]
         validator: String,
-        /// the interval's start, in UTC: 2026-12-08T09:00:00Z
+        /// the interval's start: a UTC date or time (2026-12-08, 2026-12-08T09:00:00Z), or a masterchain block number
         #[arg(long)]
         from: String,
-        /// the interval's end, in UTC; blocks made from --from to before --to count
+        /// the interval's end: a UTC date or time, before which blocks count, or the last masterchain block counted
         #[arg(long)]
         to: String,
     },
@@ -57,10 +57,10 @@ pub enum Cmd {
         /// the accused validator's public key, or its first 8 hex digits or more
         #[arg(long)]
         validator: String,
-        /// the interval's start, in UTC: 2026-12-08T09:00:00Z
+        /// the interval's start: a UTC date or time (2026-12-08, 2026-12-08T09:00:00Z), or a masterchain block number
         #[arg(long)]
         from: String,
-        /// the interval's end, in UTC; blocks made from --from to before --to count
+        /// the interval's end: a UTC date or time, before which blocks count, or the last masterchain block counted
         #[arg(long)]
         to: String,
         /// the fine in tokens
@@ -380,13 +380,14 @@ fn recount(view: &View, chain: &Graphql, election: &Past, c: &Complaint, claimed
 
 /// `complaint count`: the validator's blocks over the interval, judged.
 fn count_blocks(net: &Net, validator: &str, from: &str, to: &str) -> Result<Vec<String>> {
-    let from = parse_utc(from).map_err(|e| anyhow::anyhow!("--from: {e}"))?;
-    let to = parse_utc(to).map_err(|e| anyhow::anyhow!("--to: {e}"))?;
-    ensure!(from < to, "--to must come after --from");
+    let (from, to) = When::flags(from, to)?;
+    let chain = net.chain()?;
+    let interval = Interval::of(chain, from, to)?;
     let cfg = net.config()?;
-    let round = Round::of(Round::all(&cfg)?, from, to)?;
+    let round = Round::of(Round::all(&cfg)?, interval.from, interval.to)?;
     let key = find_key(&round.set, validator)?;
-    let count = count::count(net.chain()?, &round, &cfg.catchain()?, &key, from, to, None)?;
+    let count = count::count(chain, &round, &cfg.catchain()?, &key, interval.from, interval.to, None)?;
+    interval.check(&count.evidence)?;
     let at = round.position(&key)?;
     let role = if at < round.set.main as usize { "it validates the masterchain" } else { "it validates shardchains only" };
     let [mc, shard] = count.chains();

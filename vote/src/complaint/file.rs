@@ -3,10 +3,10 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use ever_block::{Cell, UInt256};
 
-use super::count::{self, Count, Round};
+use super::count::{self, Count, Interval, Round, When};
 use super::rule::Estimate;
 use super::simulate::{self, Plan};
 use super::{View, asked, data, find_key, parse_share, parse_tokens, percent, tokens};
@@ -15,7 +15,7 @@ use crate::elector::sandbox::Sandbox;
 use crate::elector::storage::{self, Complaint};
 use crate::elector::{answers, messages};
 use crate::node::Net;
-use crate::timeline::{parse_utc, utc};
+use crate::timeline::utc;
 use crate::wallet::{Transfer, Wallet};
 
 /// The elector's answer to a complaint it registers.
@@ -67,9 +67,7 @@ pub(super) fn payer(net: &Net, missing: &str) -> Result<Wallet> {
 
 pub fn file(net: &Net, f: Filing) -> Result<()> {
     // the flags first: nothing is read before they are right
-    let from = parse_utc(&f.from).map_err(|e| anyhow!("--from: {e}"))?;
-    let to = parse_utc(&f.to).map_err(|e| anyhow!("--to: {e}"))?;
-    ensure!(from < to, "--to must come after --from");
+    let (from, to) = When::flags(&f.from, &f.to)?;
     ensure!(f.fine.is_some() || f.fine_share.is_some(), "a complaint asks for a fine: --fine TOKENS, --fine-share PERCENT, or both");
     let fine = f.fine.as_deref().map(parse_tokens).transpose()?.unwrap_or(0);
     let fine_part = f.fine_share.as_deref().map(parse_share).transpose()?.unwrap_or(0);
@@ -77,6 +75,8 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
     let payer = if net.payer.is_some() || !f.dry_run { Some(payer(net, missing)?) } else { None };
     let view = View::read(net)?;
     let chain = net.chain()?;
+    let interval = Interval::of(chain, from, to)?;
+    let (from, to) = (interval.from, interval.to);
     let round = Round::of(Round::all(&view.cfg)?, from, to)?;
     let key = find_key(&round.set, &f.validator)?;
     let election = view
@@ -87,6 +87,7 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
         .with_context(|| format!("the elector no longer holds the stakes of the set of {}", utc(round.start)))?;
     let stake = election.frozen.get(&key).with_context(|| format!("validator {} has no stake frozen in election {}", key.to_hex_string(), election.id))?.stake;
     let count = count::count(chain, &round, &view.cfg.catchain()?, &key, from, to, None)?;
+    interval.check(&count.evidence)?;
     // the dry run: the complaint filed on a copy by the payer, and two votes of one stand-in key
     let filer = payer.as_ref().map_or(UInt256::from(simulate::FILER), |p| UInt256::from(p.address.address.0));
     let Prepared { body, send, complaint: filed } = prepare(simulate::copy(&view, None)?, election.id, &key, &count, fine, fine_part, &filer)?;
@@ -248,6 +249,7 @@ mod tests {
             (filing(from, to, Some("ten"), None), "--fine: \"ten\" is not an amount of tokens"),
             (filing("2026-12-08T06:00", to, Some("101"), None), "--from: \"2026-12-08T06:00\" is not a time in UTC"),
             (filing(to, from, Some("101"), None), "--to must come after --from"),
+            (filing("64388506", "64388505", Some("101"), None), "--to must not name a block before --from's"),
         ] {
             let error = format!("{:#}", file(&net, f).expect_err("refused"));
             assert!(error.starts_with(expected), "{error}");

@@ -63,7 +63,10 @@ Commands: [`complaint count`](../complaint/count.md), and the recount in
 
 **Requires**
 
-- `--from` and `--to` in UTC, ending in `Z`, `--from` first.
+- `--from` and `--to`, each a UTC date (its midnight) or time ending in `Z`, or a masterchain block
+  number; `--from` first. A block becomes the time it was made, and the end block the time of the
+  block after it, so a range of blocks includes both (`count::When`, `count::Interval`,
+  `Graphql::masterchain_times`).
 - The interval within one round whose stakes can still be frozen: the current set's (param 34)
   from its start, or the previous set's (param 32) until the current set's start.
 - The validator in that round's set.
@@ -76,10 +79,12 @@ Commands: [`complaint count`](../complaint/count.md), and the recount in
    first to the one before the second.
 2. One query has the server count the interval's masterchain blocks by sequence number and its
    shardchain blocks by their own time: all of them, and those whose `created_by` is the
-   validator's key. It also reads the masterchain blocks on both edges and the round's first block.
+   validator's key. It also reads the masterchain blocks on both edges.
    No block is fetched.
 3. The edges must hold: the block before the first was made before `--from`, the block after the
-   last at or after `--to`. The endpoint must hold every masterchain block of the interval.
+   last at or after `--to`. The endpoint must hold every masterchain block of the interval. A range
+   of blocks must start and end on its blocks: one made in the same second as its neighbour cannot
+   end it.
    Otherwise the count is refused.
 4. The share, from the round's set and param 28:
    - masterchain: 1/`main` for each of the set's first `main` validators, 0 for the others. On

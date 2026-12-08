@@ -14,18 +14,18 @@ Counts the validator's blocks over the interval, as [complaint count](count.md) 
 
 ## Flags
 
-| Flag           | Value   | Default          | Meaning                                                |
-| -------------- | ------- | ---------------- | ------------------------------------------------------ |
-| `-n`, `--name` | NAME    |                  | Pay from this node's Safe.                             |
-| `--pay-from`   | FILE    |                  | Pay from the masterchain wallet this file describes.   |
-| `--validator`  | KEY     | required         | The accused's public key, or its first 8 hex digits.   |
-| `--from`       | TIME    | required         | The interval's start, in UTC: `2026-12-08T06:00:00Z`.  |
-| `--to`         | TIME    | required         | The interval's end; blocks made before it count.       |
-| `--fine`       | TOKENS  |                  | The fine in tokens.                                    |
-| `--fine-share` | PERCENT |                  | The fine as a share of the stake.                      |
-| `--endpoint`   | URL     | mainnet's public | GraphQL endpoint of the network.                       |
-| `--yes`        |         |                  | Pay without asking.                                    |
-| `--dry-run`    |         |                  | Show everything and send nothing.                      |
+| Flag           | Value   | Default          | Meaning                                                                                      |
+| -------------- | ------- | ---------------- | -------------------------------------------------------------------------------------------- |
+| `-n`, `--name` | NAME    |                  | Pay from this node's Safe.                                                                   |
+| `--pay-from`   | FILE    |                  | Pay from the masterchain wallet this file describes.                                         |
+| `--validator`  | KEY     | required         | The accused's public key, or its first 8 hex digits.                                         |
+| `--from`       | WHEN    | required         | The interval's start: a UTC date or time, or a masterchain block.                            |
+| `--to`         | WHEN    | required         | The interval's end: a date or time before which blocks count, or the last masterchain block. |
+| `--fine`       | TOKENS  |                  | The fine in tokens.                                                                          |
+| `--fine-share` | PERCENT |                  | The fine as a share of the stake.                                                            |
+| `--endpoint`   | URL     | mainnet's public | GraphQL endpoint of the network.                                                             |
+| `--yes`        |         |                  | Pay without asking.                                                                          |
+| `--dry-run`    |         |                  | Show everything and send nothing.                                                            |
 
 ## Behaviour
 

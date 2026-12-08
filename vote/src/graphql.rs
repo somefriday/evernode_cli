@@ -286,6 +286,16 @@ impl Graphql {
         Ok((number("/blockchain/a/start")?, number("/blockchain/b/start")?, number("/blockchain/blocks/edges/0/node/gen_utime")?))
     }
 
+    /// When the masterchain blocks `seqnos` were made; `None` for one the endpoint does not hold. One query.
+    pub fn masterchain_times(&self, seqnos: &[u32]) -> Result<Vec<Option<u32>>> {
+        let fields: Vec<String> =
+            seqnos.iter().enumerate().map(|(i, seq_no)| format!("b{i}: block_by_seq_no({MASTERCHAIN}, seq_no: {seq_no}) {{ gen_utime }}")).collect();
+        let data = self.query(&format!("{{ blockchain {{ {} }} }}", fields.join(" ")), serde_json::json!({}))?;
+        (0..seqnos.len())
+            .map(|i| data.pointer(&format!("/blockchain/b{i}/gen_utime")).and_then(|v| v.as_u64()).map(u32::try_from).transpose().map_err(Into::into))
+            .collect()
+    }
+
     /// Counts the masterchain blocks `first..=last` and the shardchain blocks made from `from` to before
     /// `to`, all of them and those `key` made, with the masterchain blocks on the edges: one query. The
     /// server counts; no block is fetched.

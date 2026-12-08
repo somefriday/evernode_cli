@@ -175,6 +175,16 @@ pub fn parse_utc(text: &str) -> anyhow::Result<u32> {
     Ok(t)
 }
 
+/// A time in UTC as `parse_utc` reads it, or a date, which stands for its midnight: `2026-12-08`.
+pub fn parse_when(text: &str) -> anyhow::Result<u32> {
+    let text = text.trim();
+    let date = text.len() == 10 && text.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
+    if date {
+        return parse_utc(&format!("{text}T00:00:00Z")).map_err(|_| anyhow::anyhow!("{text:?} is not a date, such as 2026-12-08"));
+    }
+    parse_utc(text)
+}
+
 /// A duration as `4h05m`, `12m30s` or `40s`.
 pub fn span(seconds: u32) -> String {
     match seconds {
@@ -203,6 +213,9 @@ mod tests {
         assert_eq!(parse_utc(&utc(END)).unwrap(), END);
         assert_eq!(parse_utc("2026-11-06T14:11Z").unwrap(), END - 24);
         assert_eq!(parse_utc("2024-02-29T00:00:00Z").unwrap(), 1_709_164_800);
+        assert_eq!(parse_when("2024-02-29").unwrap(), 1_709_164_800);
+        assert_eq!(parse_when("2026-11-06T14:11:24Z").unwrap(), END);
+        assert!(parse_when("2026-02-30").is_err());
         for wrong in ["2026-11-06T14:11:24", "2026-11-06T14:11:24+00:00", "2026-02-30T00:00Z", "2026-13-01T00:00Z", "2026-11-06T24:00Z", "1796730000", "2026-11-6T14:11Z", ""] {
             assert!(parse_utc(wrong).is_err(), "{wrong}");
         }
