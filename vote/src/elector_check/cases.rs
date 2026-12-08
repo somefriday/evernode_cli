@@ -57,7 +57,7 @@ fn complaint(ctx: &Ctx, sb: &Sandbox, body: Cell) -> Result<Input> {
 pub(super) fn filed(sb: &Sandbox) -> Result<(u32, UInt256)> {
     let storage = sb.storage()?;
     let election = storage.election()?;
-    Ok((election.id, election.complaints.first().context("no complaint filed")?.clone()))
+    Ok((election.id, election.complaints.first().context("no complaint filed")?.hash.clone()))
 }
 
 /// A vote by genesis validator `voter` (its index in the genesis set) for the complaint filed.

@@ -46,6 +46,9 @@ def commands():
                     else None
                 )
                 yield (group, command), long_flags(own) if own else set()
+        elif group == "complaint":
+            for command in arguments.COMPLAINT_COMMANDS:
+                yield (group, command), long_flags(arguments.build_complaint_option_parser())
         elif actions:
             for action, sub in actions.items():
                 yield (group, action), long_flags(sub)

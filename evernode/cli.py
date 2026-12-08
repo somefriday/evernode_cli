@@ -10,6 +10,7 @@ import time
 
 from . import (
     arguments,
+    complaints,
     configuration,
     creation,
     denominator,
@@ -365,6 +366,9 @@ def main(argv=None):
         # Only votes with managed nodes' keys need root; voting.py asks for it then.
         if args.group == "vote":
             return voting.handle_vote(args)
+        # Reading complaints needs no root and no node.
+        if args.group == "complaint":
+            return complaints.handle_complaint(args)
         require_root_privileges()
         os.umask(0o077)
         store = storage.NodeStateStore(args.state_dir)

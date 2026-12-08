@@ -11,6 +11,7 @@
 
 mod burn;
 mod campaign;
+mod complaint;
 mod config;
 mod control;
 mod elector;
@@ -305,6 +306,13 @@ enum Cmd {
         #[arg(long)]
         elector: bool,
     },
+    /// Complaints against validators in the elector: list them and show one
+    Complaint {
+        #[arg(long)]
+        net: PathBuf,
+        #[command(subcommand)]
+        cmd: complaint::Cmd,
+    },
     /// Generate an ed25519 key pair (JSON: public, secret)
     GenKey,
     /// The key pair ever-cli derives from a seed phrase (JSON: public, secret). The phrase is read from
@@ -386,7 +394,9 @@ fn command(under_evernode: bool) -> clap::Command {
             .mut_subcommands(hide)
     }
     let cmd = <Cli as clap::CommandFactory>::command();
-    if under_evernode { hide(cmd.bin_name("evernode vote")) } else { cmd }
+    // evernode runs the complaint commands as a group of its own, evernode complaint, and the others as evernode vote
+    let group = if std::env::args().nth(1).as_deref() == Some("complaint") { "evernode" } else { "evernode vote" };
+    if under_evernode { hide(cmd.bin_name(group)) } else { cmd }
 }
 
 fn main() -> Result<()> {
@@ -550,6 +560,10 @@ fn main() -> Result<()> {
             // the elector: a NOP after its root; the config contract: code that jumps into its own
             let wrapped = if elector { proposal::equivalent_code(&code)? } else { proposal::delegating_code(&code)? };
             println!("{}", Boc::encode_base64(wrapped));
+        }
+        Cmd::Complaint { net, cmd } => {
+            let net = Net::load(&net)?;
+            complaint::run(&net, cmd)?;
         }
         Cmd::GenKey => println!("{}", wallet::key_pair_json(&ed25519_dalek::SigningKey::from_bytes(&rand::random()))),
         Cmd::KeyFromPhrase => {

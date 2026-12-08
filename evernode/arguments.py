@@ -37,6 +37,8 @@ VOTE_COMMANDS = (
 )
 # check-elector is review-elector's earlier name: it still runs, and the help does not list it.
 HIDDEN_VOTE_COMMANDS = ("tick", "check-elector")
+# The complaint commands: the engine's, which evernode runs with the endpoint.
+COMPLAINT_COMMANDS = ("list", "show")
 DEFAULT_STATE_DIR = "/var/lib/ever-validator"
 # vote commands reach the chain here unless --endpoint names another endpoint.
 DEFAULT_ENDPOINT = "https://mainnet.evercloud.dev/graphql"
@@ -613,6 +615,19 @@ def build_argument_parser():
         metavar="OPTIONS",
         help="evernode's vote options, then the command's own",
     )
+    q = groups.add_parser(
+        "complaint",
+        help="Complaints against validators in the elector: list them and show one",
+        description="Runs evernode-vote complaint. Reading needs no root and no node, only an "
+        "endpoint. See evernode complaint COMMAND --help.",
+    )
+    q.add_argument("command", choices=COMPLAINT_COMMANDS)
+    q.add_argument(
+        "args",
+        nargs=argparse.REMAINDER,
+        metavar="OPTIONS",
+        help="evernode's complaint options, then the command's own",
+    )
     return p
 
 
@@ -656,6 +671,20 @@ def build_vote_schedule_parser(command):
             f"else {DEFAULT_ENDPOINT}",
         )
         p.add_argument("--yes", action="store_true", help="Join without asking")
+    return p
+
+
+def build_complaint_option_parser():
+    """evernode's own options of evernode complaint; every other one is evernode-vote's."""
+    p = argparse.ArgumentParser(
+        prog="evernode complaint COMMAND",
+        add_help=False,
+        allow_abbrev=False,
+        description="Options evernode adds to evernode-vote's own, which follow.",
+    )
+    p.add_argument(
+        "--endpoint", metavar="URL", help=f"GraphQL endpoint; default: {DEFAULT_ENDPOINT}"
+    )
     return p
 
 

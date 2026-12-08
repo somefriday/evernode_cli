@@ -302,3 +302,10 @@ A pool's stake has to be large enough to be elected, as a solo stake does; one t
 | [`vote burn`](vote/burn.md)                     | Vote for the master-key burn in every round.                               |
 | [`vote burn-key`](vote/burn-key.md)             | Print the key a burn installs.                                             |
 | [`vote mint-wallet`](vote/mint-wallet.md)       | Make a new wallet file to pay for proposals.                               |
+
+## Complaints
+
+| Command                               | What it does                                                           |
+| ------------------------------------- | ---------------------------------------------------------------------- |
+| [`complaint list`](complaint/list.md) | List the complaints in every election whose stakes the elector holds.  |
+| [`complaint show`](complaint/show.md) | Show one complaint in full: whom it accuses, the fine, the votes.      |

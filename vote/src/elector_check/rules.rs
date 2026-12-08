@@ -74,8 +74,9 @@ fn one(
     for past in &after.past {
         let id = past.id;
         let Some(old) = before.past.iter().find(|p| p.id == id) else { continue };
-        for (key, stake) in &past.frozen {
-            let Some(was) = old.frozen.get(key).filter(|was| *was > stake) else { continue };
+        for (key, frozen) in &past.frozen {
+            let stake = &frozen.stake;
+            let Some(was) = old.frozen.get(key).map(|old| &old.stake).filter(|was| *was > stake) else { continue };
             let taken = was - stake;
             let vote = votes.and_then(|(votes, _)| votes.iter().find(|v| v.record == n));
             let is_vote = match votes {
@@ -272,7 +273,7 @@ mod tests {
     fn what_the_elector_owes_is_its_credits_its_frozen_stakes_their_bonuses_and_its_grams() {
         let read = storage::read(&storage(100, 1_000, 3)).unwrap();
         assert_eq!(read.owed(), 100 + 1_000 + 40 + 3);
-        assert_eq!(read.past.iter().find(|p| p.id == 9).unwrap().frozen[&UInt256::from(TARGET)], 1_000);
+        assert_eq!(read.past.iter().find(|p| p.id == 9).unwrap().frozen[&UInt256::from(TARGET)].stake, 1_000);
         assert_eq!(RULES, ["books", "stakes", "fines", "authority", "recovery"]);
     }
 

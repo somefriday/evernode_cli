@@ -44,7 +44,7 @@ cron
 | Nominator source      | `evernode/vendor/single-nominator/`          | The contract, its tool `tools/cells.cjs` and the pinned code hash.           |
 | Pool source           | `evernode/vendor/nominator-pool/`            | The pool contract, its tool `tools/cells.cjs` and the pinned code hash.      |
 | Elector source        | `evernode/vendor/elector/`                   | TON's elector with Everscale's changes and its licence. No pin: replaceable. |
-| Vote engine           | `vote/` (Rust), binary `evernode-vote`       | Checks, pays for and casts config votes. Built by `host setup`.              |
+| Vote engine           | `vote/` (Rust), binary `evernode-vote`       | Config votes and complaints, through an endpoint. Built by `host setup`.     |
 | Node image            | `evernode/assets/ever-node.Dockerfile`       | ever-node, console, keygen and ever-cli, built from source.                  |
 | Compilers             | `evernode/compilers/`                        | Builds each contract's tools image and runs its tools. FunC only.            |
 | FunC toolchain        | `evernode/compilers/func/`                   | Versions in `package.json` and its lockfile, `compile.cjs`, the recipe.      |

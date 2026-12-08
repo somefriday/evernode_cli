@@ -98,6 +98,8 @@ $B cast     --net NET CHANGE|--proposal H [--watch]   # vote with every current 
 $B run      --net NET CHANGE [--yes]       # vote every round until it takes effect; registers it first if nobody has
 $B burn     --net NET                      # run --burn
 $B follow   --net NET --proposal H [--dry-run]   # one pass for evernode's schedule: JSON lines on stdout
+$B complaint --net NET list                # the complaints of every election whose stakes the elector holds
+$B complaint --net NET show HASH           # one complaint: the accused, the fine, the reward, the votes
 $B dictator-ping --net NET [--keys K] [--expect accepted|rejected]   # does a key still command the config? (or: not delivered)
 $B dictator-set  --net NET --param N --value-json|--value-boc   # while a dictator exists: set a param directly
 $B wrap-code     --net NET [--elector]     # code that behaves like the current config code, with another hash
@@ -406,6 +408,7 @@ those four options and names `evernode vote`. Run directly, its help lists them.
 | `node.rs`, `control.rs` | the net file, signers (key ring or control server), the native control client |
 | `report.rs` | `status`, plans, `simulate`, `dictator-ping`, `dictator-set` |
 | `elector_check/` | `review-elector` (`mod.rs`): the elector code's proposal simulated locally with `Change::plan` and compared with a hash; the current elector, read through a listed node's console (`exec`) or the endpoint and trusted as it is; then the test suite ([elector_testing_rules.md](elector_testing_rules.md)), on `elector/`: the states made from genesis (`states.rs`), the cases (`cases.rs`), the scenarios of several steps run from genesis on each code (`scenarios.rs`), the safety rules checked after each of their transactions (`rules.rs`), the candidate's instructions listed and those nothing ran checked against ever-vm (`coverage.rs`), the table and the changed cases in words (`report.rs`) |
+| `complaint/` | `complaint list` and `show` (`mod.rs`): the elector's storage read through the endpoint, each complaint's fine, reward and votes in the current set |
 | `elector/` | TON's FunC elector, as Everscale mainnet runs it: the elector alone under ever-node's executor (`sandbox.rs`), the messages it takes (`messages.rs`), its storage read into numbers (`storage.rs`), its answers in words (`answers.rs`) |
 | `burn.rs` | the burn key |
 

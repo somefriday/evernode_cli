@@ -40,7 +40,8 @@ KIT_ENV = KIT / "scripts" / "env.sh"
 # Files the denominator type adds to the kit; everything else in it must be untouched.
 NEW_KIT_FILES = {"scripts/denominator_cycle.sh"}
 # The help pages that name every type or every group, and so must gain the new one, and the
-# wallet and depool groups, which gained wallet drop and depool terminate later.
+# wallet and depool groups, which gained wallet drop and depool terminate later. The top-level
+# page also gained the complaint group.
 GROWING_HELP = {"evernode", "evernode node setup", "evernode wallet", "evernode depool"}
 
 SAFE_MC = "-1:" + "a" * 64
@@ -102,7 +103,8 @@ def _comparable(text):
     which argparse builds from every flag and choice, without the type flag's
     entry, whose description names the types, and with the new name taken out
     of the choice lists."""
-    lines = text.replace(",nominator,denominator", ",nominator").replace(",drop", "").replace(",terminate", "").splitlines()
+    lines = (text.replace(",nominator,denominator", ",nominator").replace(",drop", "").replace(",terminate", "")
+             .replace(",vote,complaint", ",vote").splitlines())
     lines = lines[lines.index("") + 1:] if "" in lines else lines
     kept, skipping = [], False
     for line in lines:
@@ -254,7 +256,8 @@ class IsolationTests(unittest.TestCase):
         names = list(groups.choices)
         self.assertEqual(names[names.index("nominator") + 1], "denominator")
         self.assertEqual([n for n in names if n != "denominator"],
-                         ["host", "node", "wallet", "depool", "stake", "nominator", "election", "image", "doctor", "vote"])
+                         ["host", "node", "wallet", "depool", "stake", "nominator", "election", "image", "doctor", "vote",
+                          "complaint"])
         setup = next(a for a in groups.choices["node"]._actions if a.__class__.__name__ == "_SubParsersAction")
         types = next(a for a in setup.choices["setup"]._actions if "--validator-type" in a.option_strings)
         self.assertEqual(types.choices, ["depool", "solo", "nominator", "denominator"])
