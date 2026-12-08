@@ -38,7 +38,7 @@ VOTE_COMMANDS = (
 # check-elector is review-elector's earlier name: it still runs, and the help does not list it.
 HIDDEN_VOTE_COMMANDS = ("tick", "check-elector")
 # The complaint commands: the engine's, which evernode runs with the endpoint.
-COMPLAINT_COMMANDS = ("list", "show", "count", "simulate")
+COMPLAINT_COMMANDS = ("list", "show", "count", "simulate", "file")
 DEFAULT_STATE_DIR = "/var/lib/ever-validator"
 # vote commands reach the chain here unless --endpoint names another endpoint.
 DEFAULT_ENDPOINT = "https://mainnet.evercloud.dev/graphql"
@@ -617,7 +617,7 @@ def build_argument_parser():
     )
     q = groups.add_parser(
         "complaint",
-        help="Complaints against validators in the elector: list, show, count a validator's blocks, simulate",
+        help="Complaints against validators in the elector: list, show, count a validator's blocks, simulate, file",
         description="Runs evernode-vote complaint. Reading needs no root and no node, only an "
         "endpoint. See evernode complaint COMMAND --help.",
     )
@@ -674,10 +674,10 @@ def build_vote_schedule_parser(command):
     return p
 
 
-def build_complaint_option_parser():
-    """evernode's own options of evernode complaint; every other one is evernode-vote's."""
+def build_complaint_option_parser(command):
+    """evernode's own options of evernode complaint COMMAND; every other one is evernode-vote's."""
     p = argparse.ArgumentParser(
-        prog="evernode complaint COMMAND",
+        prog=f"evernode complaint {command}",
         add_help=False,
         allow_abbrev=False,
         description="Options evernode adds to evernode-vote's own, which follow.",
@@ -685,6 +685,16 @@ def build_complaint_option_parser():
     p.add_argument(
         "--endpoint", metavar="URL", help=f"GraphQL endpoint; default: {DEFAULT_ENDPOINT}"
     )
+    if command == "file":
+        payer = p.add_mutually_exclusive_group()
+        payer.add_argument("-n", "--name", help="Pay from this managed node's Safe (root)")
+        payer.add_argument(
+            "--pay-from",
+            metavar="FILE",
+            help="Pay from the masterchain wallet this file describes; with no key in it, "
+            "its seed phrase is asked in the terminal",
+        )
+        p.add_argument("--yes", action="store_true", help="Pay without asking")
     return p
 
 

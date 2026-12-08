@@ -624,7 +624,7 @@ fn can_pay(balance: u128, value: u128) -> bool {
 }
 
 /// Holds the lock at `path` until the process ends, taken once.
-fn hold_lock(path: &Path) -> Result<()> {
+pub(crate) fn hold_lock(path: &Path) -> Result<()> {
     static HELD: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
     if HELD.get().is_none() {
         let _ = HELD.set(take_lock(path)?);
@@ -647,7 +647,7 @@ fn take_lock(path: &Path) -> Result<std::fs::File> {
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(std::fs::TryLockError::WouldBlock) => Err(Stop(format!(
-            "nothing paid: {} is locked, so an election run is using the payer; propose again when it finishes",
+            "nothing paid: {} is locked, so an election run is using the payer; try again when it finishes",
             path.display()
         ))
         .into()),

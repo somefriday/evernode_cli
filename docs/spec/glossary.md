@@ -21,6 +21,7 @@ defined in [state.md](state.md).
 | election lock         | A node's lock that every user of its Safe holds.                                        |
 | elector               | The masterchain contract that takes bids, holds stakes and names the next validator set. |
 | evidence              | What a complaint carries: an interval pinned to two masterchain blocks, and the filer's block counts. |
+| filer                 | The wallet that files a complaint. The elector credits it the reward if the complaint passes. |
 | frozen                | An account that owes more storage than the network allows; in the masterchain, over 0.1 token. It runs no code until it is unfrozen. |
 | hot wallet            | A nominator validator's Safe: it may tell the contract to bid and to recover.            |
 | joined proposal       | A config proposal this host votes for in every round until it is decided.               |

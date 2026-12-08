@@ -19,7 +19,7 @@ use crate::elector::storage::{Complaint, Storage};
 use crate::elector::{answers, messages};
 
 /// The copy's filer, `-1:7777…`, and where its votes come from, `-1:7878…`.
-const FILER: [u8; 32] = [0x77; 32];
+pub const FILER: [u8; 32] = [0x77; 32];
 const VOTER: [u8; 32] = [0x78; 32];
 /// What a filer sends on top of the price, which the elector hands back: `complaint_storage_price` includes it.
 pub const RETURNED: u128 = 1 << 30;
@@ -107,10 +107,16 @@ pub fn placeholder() -> Result<Cell> {
     Evidence { from: 0, to: 0, first: pin.clone(), last: pin, mc_made: 0, mc_total: 0, shard_made: 0, shard_total: 0 }.cell()
 }
 
-/// What to play: a filed complaint, or a new one.
+/// What to play: a filed complaint, or a new one: its message body, sent by `filer`.
 pub enum Plan {
     Filed(UInt256),
-    New { election: u32, accused: UInt256, fine: u128, fine_part: u32 },
+    New { election: u32, accused: UInt256, body: Cell, filer: UInt256 },
+}
+
+/// A new complaint on the copy, filed by the copy's own filer with a description of the evidence's size.
+pub fn plan(election: u32, accused: UInt256, fine: u128, fine_part: u32) -> Result<Plan> {
+    let body = messages::complaint(election, &accused, placeholder()?, fine, fine_part, 1)?;
+    Ok(Plan::New { election, accused, body, filer: UInt256::from(FILER) })
 }
 
 /// A complaint played on the copy.
@@ -161,12 +167,11 @@ pub fn play(mut sb: Sandbox, plan: Plan, whole: bool) -> Result<Outcome> {
             let past = before.past.iter().find(|p| p.complaints.iter().any(|c| c.hash == hash)).context("the elector holds no such complaint")?;
             (past.id, hash, None)
         }
-        Plan::New { election, accused, fine, fine_part } => {
+        Plan::New { election, accused, body, filer } => {
             let past = before.past.iter().find(|p| p.id == election).with_context(|| format!("the elector holds no stakes of election {election}"))?;
-            let body = messages::complaint(election, &accused, placeholder()?, fine, fine_part)?;
             // exactly what the getter asks: mainnet's elector refuses more (TON's 2020 code), TON's current one less
             let send = sb.complaint_price(&body, past.unfreeze_at)?;
-            let run = sb.run(&Input::Message { src: Box::new(masterchain(&UInt256::from(FILER))?), value: send, body, bounced: false }, false)?;
+            let run = sb.run(&Input::Message { src: Box::new(masterchain(&filer)?), value: send, body, bounced: false }, false)?;
             let answer = run.answer().filter(|_| run.success).with_context(|| format!("the complaint fails on the copy (exit {})", run.exit))?;
             let stake = past.frozen.get(&accused).map_or(0, |f| f.stake);
             if answer != FILED {
@@ -296,7 +301,7 @@ pub fn saves_votes(view: &View) -> Result<Option<bool>> {
     let st = sb.storage()?;
     let Some(past) = st.past.iter().max_by_key(|p| p.id) else { return Ok(None) };
     let Some((accused, frozen)) = past.frozen.iter().max_by_key(|(_, f)| f.stake) else { return Ok(None) };
-    let outcome = play(sb, Plan::New { election: past.id, accused: accused.clone(), fine: frozen.stake, fine_part: 0 }, false)?;
+    let outcome = play(sb, plan(past.id, accused.clone(), frozen.stake, 0)?, false)?;
     Ok(outcome.saves_votes)
 }
 
@@ -324,16 +329,15 @@ mod tests {
         let st = sb.storage().unwrap();
         let accused = states.ctx.validators[5].public.clone();
         let stake = st.past.iter().find(|p| p.id == st.active_id).unwrap().frozen[&accused].stake;
-        (Plan::New { election: st.active_id, accused, fine: 0, fine_part: 1 << 30 }, stake)
+        (plan(st.active_id, accused, 0, 1 << 30).unwrap(), stake)
     }
 
     /// The same complaint, filed on `sb` as the copy files it; its hash.
     fn file(sb: &mut Sandbox, plan: &Plan) -> UInt256 {
-        let Plan::New { election, accused, fine, fine_part } = plan else { unreachable!() };
+        let Plan::New { election, body, .. } = plan else { unreachable!() };
         let unfreeze_at = sb.storage().unwrap().past.iter().find(|p| p.id == *election).unwrap().unfreeze_at;
-        let body = messages::complaint(*election, accused, placeholder().unwrap(), *fine, *fine_part).unwrap();
-        let value = sb.complaint_price(&body, unfreeze_at).unwrap();
-        let run = sb.run(&Input::Message { src: Box::new(masterchain(&UInt256::from([0x55; 32])).unwrap()), value, body, bounced: false }, false).unwrap();
+        let value = sb.complaint_price(body, unfreeze_at).unwrap();
+        let run = sb.run(&Input::Message { src: Box::new(masterchain(&UInt256::from([0x55; 32])).unwrap()), value, body: body.clone(), bounced: false }, false).unwrap();
         assert_eq!(run.answer(), Some(FILED));
         sb.storage().unwrap().past.iter().find(|p| p.id == *election).unwrap().complaints[0].hash.clone()
     }

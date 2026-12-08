@@ -91,14 +91,15 @@ pub fn description(tag: u32, depth: usize) -> Result<Cell> {
 }
 
 /// `complaint`: op, query, election id, then `validator_complaint#bc` against `pubkey` with ^description,
-/// asking for `fine`.
-pub fn complaint(election: u32, pubkey: &UInt256, description: Cell, fine: u128, fine_part: u32) -> Result<Cell> {
+/// asking for `fine` and `fine_part`/2^32 of the stake. The elector keeps `severity` as given, and ignores it;
+/// TON's lite-client writes 2 for a severe case and 1 for any other.
+pub fn complaint(election: u32, pubkey: &UInt256, description: Cell, fine: u128, fine_part: u32, severity: u8) -> Result<Cell> {
     let mut body = BuilderData::new();
     body.append_u32(COMPLAINT)?.append_u64(4)?.append_u32(election)?;
     body.append_u8(0xbc)?.append_raw(pubkey.as_slice(), 256)?;
     body.checked_append_reference(description)?;
-    // created_at, severity and reward_addr: the elector writes its own
-    body.append_u32(0)?.append_u8(1)?.append_raw(&[0; 32], 256)?;
+    // created_at and reward_addr: the elector writes its own
+    body.append_u32(0)?.append_u8(severity)?.append_raw(&[0; 32], 256)?;
     Grams::zero().write_to(&mut body)?;
     Grams::new(fine)?.write_to(&mut body)?;
     body.append_u32(fine_part)?;
@@ -139,7 +140,7 @@ mod tests {
 
     #[test]
     fn a_complaint_is_priced_by_what_follows_its_election_id() {
-        let body = complaint(7, &UInt256::from([1; 32]), description(0xA, 1).unwrap(), 101, 0).unwrap();
+        let body = complaint(7, &UInt256::from([1; 32]), description(0xA, 1).unwrap(), 101, 0, 1).unwrap();
         // 0xbc, key, created_at, severity, reward address, paid (4 bits), fine (4 + 8 bits), fine part; the description's 32
         assert_eq!(complaint_size(&body).unwrap(), (8 + 256 + 32 + 8 + 256 + 4 + 12 + 32 + 32, 1));
     }

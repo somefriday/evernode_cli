@@ -1,9 +1,9 @@
 # Complaints
 
-How evernode reads complaints against validators, counts a validator's blocks and plays a
-complaint on a copy of the elector. The work is the vote engine's (`vote/src/complaint/`);
-evernode's `complaint` group passes it the endpoint and compiles an elector folder
-(`evernode/complaints.py`).
+How evernode reads complaints against validators, counts a validator's blocks, plays a complaint
+on a copy of the elector and files one. The work is the vote engine's (`vote/src/complaint/`);
+evernode's `complaint` group passes it the endpoint and the paying wallet, and compiles an elector
+folder (`evernode/complaints.py`).
 
 ## The elector's side
 
@@ -137,3 +137,48 @@ folder first (`voting.compiled_elector_code`).
    clock then moves to the election's payout, and ticks run, 8 at most, until the elector releases
    the election. The accused's credit grows by its payout, which is compared with
    `unfreeze_with_bonuses`: the stake left plus its share of the bonuses.
+
+## File a complaint
+
+Command: [`complaint file`](../complaint/file.md). Code: `complaints.file_complaint`; in the engine,
+`complaint::file::file` and `complaint::file::prepare`.
+
+**Requires**
+
+- A fine, and an interval as for the count.
+- One paying wallet in the masterchain: the `-n` node's Safe, which needs root, or a `--pay-from`
+  file. `--dry-run` needs none.
+- An elector that saves votes.
+
+**Logic**
+
+1. evernode refuses two wallets, none without `--dry-run`, `-n` without root, and a Safe outside the
+   masterchain. With `-n` it holds the node's operation lock, and passes the election lock's path to
+   the engine (`--lock`).
+2. The engine checks every flag before it reads anything.
+3. The round that holds the interval gives the set. The election is the past election whose
+   `vset_hash` is that set's hash, and the accused must hold a stake frozen in it.
+4. The count, as in Count a validator's blocks, gives the evidence. The severity is 2 for a severe
+   verdict and 1 for any other, as TON's lite-client writes it.
+5. A copy of the elector takes the complaint from the paying wallet's address, with exactly what
+   `complaint_storage_price` asks, then two votes of one stand-in key. A refusal, or an elector that
+   does not save votes, stops it with nothing sent.
+6. It prints the count, the verdict, the fine on the stake now, the reward, the rest and the amount.
+   It refuses a wallet holding less than the amount plus 1 token, then asks unless `--yes`.
+7. After the answer it takes the election lock: a scheduled run that holds it stops the filing with
+   nothing paid. The wallet then sends the amount to the elector.
+8. It follows the message to the elector's transaction and reads the elector's answer. On acceptance
+   it finds the complaint in the elector's storage after that transaction, by the accused, the time
+   and the filer, and prints its hash.
+
+**Result**
+
+- On chain: the complaint in its election's complaints, the price kept by the elector, and the rest
+  back in the paying wallet.
+
+**On failure**
+
+- A refusal by the elector on the chain, for a state that changed after the dry run: the elector
+  sends the value back, and nothing is filed.
+- A Safe that needs more confirmations: its transaction waits, and the complaint goes when the other
+  custodians confirm it.

@@ -10,12 +10,15 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from evernode import arguments, cli, voting
-from test_voting import FAKE_ENGINE
+from support import make_node_configuration
+from test_voting import ADDRESS, FAKE_ENGINE
 
 HASH = "3f9a1b2c" + "0" * 56
+# complaint file's own flags, as the engine takes them
+FILING = ["--validator", "3f9a1b2c", "--from", "2026-12-08T06:00Z", "--to", "2026-12-08T07:00Z", "--fine-share", "10"]
 
 
 class ComplaintGroupTests(unittest.TestCase):
@@ -87,6 +90,98 @@ class ComplaintGroupTests(unittest.TestCase):
         [call] = self.calls()
         self.assertEqual(call["argv"][3:], ["simulate", "--complaint", HASH, "--elector-code", f"@{files[0]}"])
         self.assertFalse(files[0].exists())
+
+    def file(self, *argv, euid=1000):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("evernode.complaints.os.geteuid", return_value=euid),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            try:
+                code = cli.main(["complaint", "file", *FILING, "--endpoint", "http://gql/graphql", *argv])
+            except SystemExit as exit:  # argparse's own refusals
+                code = exit.code
+        return code, out.getvalue() + err.getvalue()
+
+    def managed_node(self, validator_type="solo"):
+        """A state directory with one node and its Safe's address."""
+        state = self.tmp / "state"
+        keys = state / "nodes" / "validator01" / "keys"
+        keys.mkdir(parents=True)
+        (keys / "validator01.addr").write_text(ADDRESS + "\n")
+        store = MagicMock()
+        store.node_directory.side_effect = lambda name: state / "nodes" / name
+        store.load_node_config.return_value = make_node_configuration(
+            "validator01",
+            validator_type=validator_type,
+            wallet={"mode": "new", "custodians": 2, "required_signatures": 2, "wallet_address": None, "depool_address": None},
+        )
+        return state, store
+
+    def test_file_pays_from_one_wallet_named_one_way(self):
+        code, out = self.file()
+        self.assertEqual(code, 1)
+        self.assertIn("complaint file pays for the complaint: name the wallet, -n NAME", out)
+        code, out = self.file("-n", "validator01", "--pay-from", "payer.json")
+        self.assertEqual(code, 2)
+        self.assertIn("argument --pay-from: not allowed with argument -n/--name", out)
+        code, out = self.file("-n", "validator01")
+        self.assertIn("Use sudo evernode complaint file with -n", out)
+        # list has no -n: it goes to the engine, which refuses it
+        self.complaint("list", "-n", "validator01")
+        self.assertEqual(self.calls()[-1]["argv"][3:], ["list", "-n", "validator01"])
+        self.log.unlink()
+        self.assertEqual(self.calls(), [])
+        # --dry-run pays nothing, so it needs no wallet
+        self.assertEqual(self.file("--dry-run")[0], 0)
+        [dry] = self.calls()
+        self.assertEqual(dry["argv"][3:], ["file", *FILING, "--dry-run"])
+        self.assertNotIn("payer", dry["net"])
+        # a wallet file that holds its key goes by its path
+        wallet = self.tmp / "payer.json"
+        wallet.write_text(json.dumps({"name": "payer", "type": "multisig", "address": ADDRESS, "secret": "00" * 32}))
+        wallet.chmod(0o600)
+        self.assertEqual(self.file("--pay-from", str(wallet), "--yes")[0], 0)
+        paid = self.calls()[-1]
+        self.assertEqual(paid["argv"][3:], ["file", *FILING, "--yes"])
+        self.assertEqual(paid["net"]["payer"], str(wallet.absolute()))
+
+    def test_the_safe_files_under_the_node_s_locks_and_the_engine_takes_the_election_lock(self):
+        state, store = self.managed_node()
+        with (
+            patch("evernode.complaints.storage.NodeStateStore", return_value=store),
+            patch("evernode.storage.validate_private_path"),
+        ):
+            code, out = self.file("-n", "validator01", euid=0)
+        self.assertEqual(code, 0, out)
+        store.acquire_operation_lock.assert_called_once_with("validator01")
+        [paid] = self.calls()
+        argv = paid["argv"]
+        self.assertNotIn("--yes", argv)
+        self.assertEqual(argv[argv.index("--lock") + 1], str(state / "nodes" / "validator01" / "elections" / "evernode-election.lock"))
+        self.assertEqual(paid["net"]["payer"]["address"], ADDRESS)
+        self.assertEqual(paid["net"]["payer"]["type"], "multisig")
+
+    def test_a_depool_safe_cannot_file(self):
+        _, store = self.managed_node(validator_type="depool")
+        with (
+            patch("evernode.complaints.storage.NodeStateStore", return_value=store),
+            patch("evernode.storage.validate_private_path"),
+        ):
+            code, out = self.file("-n", "validator01", euid=0)
+        self.assertEqual(code, 1)
+        self.assertIn("workchain 0, and the elector takes complaints only from the masterchain: pay with --pay-from FILE", out)
+        store.acquire_operation_lock.assert_not_called()
+        self.assertEqual(self.calls(), [])
+
+    def test_the_engine_files_after_the_answer_and_the_lock(self):
+        source = (Path(__file__).resolve().parents[1] / "vote/src/complaint/file.rs").read_text()
+        asked = source.index("crate::confirm(")
+        locked = source.index("hold_lock(path)?")
+        paid = source.index("payer.transfer(")
+        self.assertLess(asked, locked)
+        self.assertLess(locked, paid)
 
     def test_without_endpoint_it_reads_mainnet(self):
         self.complaint("list")

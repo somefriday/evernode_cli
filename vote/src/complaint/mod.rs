@@ -7,6 +7,7 @@
 //! eighth of it, at most eight times what filing cost, and the elector keeps the rest for later bonuses.
 
 mod count;
+mod file;
 mod rule;
 mod simulate;
 
@@ -46,6 +47,34 @@ pub enum Cmd {
         #[arg(long)]
         to: String,
     },
+    /// File a complaint: count the validator's blocks over the interval for the evidence, try it on a copy of
+    /// the elector, ask, and pay from the payer
+    File {
+        /// the accused validator's public key, or its first 8 hex digits or more
+        #[arg(long)]
+        validator: String,
+        /// the interval's start, in UTC: 2026-12-08T09:00:00Z
+        #[arg(long)]
+        from: String,
+        /// the interval's end, in UTC; blocks made from --from to before --to count
+        #[arg(long)]
+        to: String,
+        /// the fine in tokens
+        #[arg(long, value_name = "TOKENS")]
+        fine: Option<String>,
+        /// the fine as a share of the stake, in percent
+        #[arg(long, value_name = "PERCENT")]
+        fine_share: Option<String>,
+        /// show everything and send nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// send without asking
+        #[arg(long)]
+        yes: bool,
+        /// lock this file (flock) after the answer and before paying, and pay nothing if it is held
+        #[arg(long, value_name = "FILE")]
+        lock: Option<std::path::PathBuf>,
+    },
     /// Play a complaint to its end on a copy of the elector, with stand-in keys voting: nothing is sent
     Simulate {
         /// a filed complaint's hash, or its first 8 hex digits or more
@@ -80,6 +109,9 @@ pub fn run(net: &Net, cmd: Cmd) -> Result<()> {
             show(&view, net.chain()?, &hash, saving(&view))
         }
         Cmd::Count { validator, from, to } => count_blocks(net, &validator, &from, &to),
+        Cmd::File { validator, from, to, fine, fine_share, dry_run, yes, lock } => {
+            return file::file(net, file::Filing { validator, from, to, fine, fine_share, yes, dry_run, lock });
+        }
         Cmd::Simulate { complaint, validator, election, fine, fine_share, elector_code } => {
             let view = View::read(net)?;
             let code = elector_code.map(|boc| crate::proposal::load_boc(&boc).and_then(|c| crate::proposal::to_ever(&c))).transpose()?;
@@ -89,7 +121,7 @@ pub fn run(net: &Net, cmd: Cmd) -> Result<()> {
                     ensure!(fine.is_some() || fine_share.is_some(), "a complaint asks for a fine: --fine TOKENS, --fine-share PERCENT, or both");
                     let (election, accused) = accused(&view.storage, validator.as_deref().unwrap_or_default(), election)?;
                     let fine_part = fine_share.as_deref().map(parse_share).transpose()?.unwrap_or(0);
-                    Plan::New { election, accused, fine: fine.as_deref().map(parse_tokens).transpose()?.unwrap_or(0), fine_part }
+                    simulate::plan(election, accused, fine.as_deref().map(parse_tokens).transpose()?.unwrap_or(0), fine_part)?
                 }
             };
             let sb = simulate::copy(&view, code.as_ref())?;
@@ -241,12 +273,7 @@ fn show(view: &View, chain: &Graphql, hash: &str, warning: Option<String>) -> Re
     };
     row("stake", format!("{} tokens frozen, paid back to -1:{}", tokens(frozen.stake), frozen.addr.to_hex_string()));
     let fine = c.fine_on(frozen.stake);
-    let asked = match (c.fine, c.fine_part) {
-        (amount, 0) => format!("{} tokens", tokens(amount)),
-        (0, part) => format!("{} of the stake", share(part)),
-        (amount, part) => format!("{} tokens and {} of the stake", tokens(amount), share(part)),
-    };
-    row("fine", format!("{asked}: {} tokens now, {} of the stake", tokens(fine), percent(fine.min(u64::MAX as u128) as u64, frozen.stake.min(u64::MAX as u128) as u64)));
+    row("fine", format!("{}: {} tokens now, {} of the stake", asked(c.fine, c.fine_part), tokens(fine), percent(fine.min(u64::MAX as u128) as u64, frozen.stake.min(u64::MAX as u128) as u64)));
     if fine == frozen.stake {
         row("WARNING", "the fine takes the whole stake".into());
     }
@@ -390,12 +417,7 @@ fn simulated(view: &View, code: &UInt256, o: Outcome) -> Result<Vec<String>> {
     let mut row = |label: &str, text: String| lines.push(format!("  {label:<12} {text}"));
     row("complaint", format!("against {}, election {}, its stake {} tokens", o.accused.to_hex_string(), o.election, tokens(o.stake)));
     if let Some(c) = &o.complaint {
-        let asked = match (c.fine, c.fine_part) {
-            (amount, 0) => format!("{} tokens", tokens(amount)),
-            (0, part) => format!("{} of the stake", share(part)),
-            (amount, part) => format!("{} tokens and {} of the stake", tokens(amount), share(part)),
-        };
-        row("fine", format!("{asked}: {} tokens on the stake now", tokens(c.fine_on(o.stake))));
+        row("fine", format!("{}: {} tokens on the stake now", asked(c.fine, c.fine_part), tokens(c.fine_on(o.stake))));
     }
     match (&o.filing, &o.complaint) {
         (Some((_, sent)), Some(c)) => {
@@ -491,6 +513,15 @@ pub fn grouped(n: u128) -> String {
 /// `part` of `whole` as a percentage with two decimals.
 fn percent(part: u64, whole: u64) -> String {
     format!("{:.2}%", part as f64 * 100.0 / whole.max(1) as f64)
+}
+
+/// The fine a complaint asks for, in words: an amount, a share of the stake, or both.
+fn asked(fine: u128, part: u32) -> String {
+    match (fine, part) {
+        (amount, 0) => format!("{} tokens", tokens(amount)),
+        (0, part) => format!("{} of the stake", share(part)),
+        (amount, part) => format!("{} tokens and {} of the stake", tokens(amount), share(part)),
+    }
 }
 
 /// A fine's share of the stake, stored in units of 1/2^32, as a percentage.
