@@ -32,6 +32,8 @@ pub struct Past {
     pub id: u32,
     /// when the elector pays the stakes out, set when it sees the set retire
     pub unfreeze_at: u32,
+    /// the hash of the validator set this election elected: the cell the config holds as param 34, later 32
+    pub vset_hash: UInt256,
     /// each frozen stake, by the validator's public key
     pub frozen: HashMap<UInt256, Frozen>,
     pub total_stake: u128,
@@ -99,7 +101,8 @@ pub fn read(data: &Cell) -> Result<Storage> {
     dict(32, &mut s)?.iterate_slices(|mut key, mut value| {
         let id = key.get_next_u32()?;
         let unfreeze_at = value.get_next_u32()?;
-        value.move_by(32 + 256)?; // stake_held, vset_hash
+        value.move_by(32)?; // stake_held
+        let vset_hash = value.get_next_hash()?;
         let mut frozen = HashMap::new();
         dict(256, &mut value)?.iterate_slices(|mut key, mut entry| {
             let public = key.get_next_hash()?;
@@ -118,7 +121,7 @@ pub fn read(data: &Cell) -> Result<Storage> {
             }
             Ok(true)
         })?;
-        past.push(Past { id, unfreeze_at, frozen, total_stake, bonuses, complaints });
+        past.push(Past { id, unfreeze_at, vset_hash, frozen, total_stake, bonuses, complaints });
         Ok(true)
     })?;
     if let Some(e) = failed {

@@ -38,7 +38,7 @@ VOTE_COMMANDS = (
 # check-elector is review-elector's earlier name: it still runs, and the help does not list it.
 HIDDEN_VOTE_COMMANDS = ("tick", "check-elector")
 # The complaint commands: the engine's, which evernode runs with the endpoint.
-COMPLAINT_COMMANDS = ("list", "show")
+COMPLAINT_COMMANDS = ("list", "show", "count")
 DEFAULT_STATE_DIR = "/var/lib/ever-validator"
 # vote commands reach the chain here unless --endpoint names another endpoint.
 DEFAULT_ENDPOINT = "https://mainnet.evercloud.dev/graphql"
@@ -617,7 +617,7 @@ def build_argument_parser():
     )
     q = groups.add_parser(
         "complaint",
-        help="Complaints against validators in the elector: list them and show one",
+        help="Complaints against validators in the elector: list them, show one, count a validator's blocks",
         description="Runs evernode-vote complaint. Reading needs no root and no node, only an "
         "endpoint. See evernode complaint COMMAND --help.",
     )

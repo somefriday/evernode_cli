@@ -19,6 +19,7 @@ defined in [state.md](state.md).
 | election id           | The Unix time at which the elected validator set starts. Names an election.             |
 | election lock         | A node's lock that every user of its Safe holds.                                        |
 | elector               | The masterchain contract that takes bids, holds stakes and names the next validator set. |
+| evidence              | What a complaint carries: an interval pinned to two masterchain blocks, and the filer's block counts. |
 | frozen                | An account that owes more storage than the network allows; in the masterchain, over 0.1 token. It runs no code until it is unfrozen. |
 | hot wallet            | A nominator validator's Safe: it may tell the contract to bid and to recover.            |
 | joined proposal       | A config proposal this host votes for in every round until it is decided.               |
@@ -46,6 +47,7 @@ defined in [state.md](state.md).
 | seed phrase           | The 12 words a key pair is derived from.                                                 |
 | sequence              | The script a run follows: preparation, then the bid.                                     |
 | setup stage           | How far a node's validator setup has come.                                               |
+| share of blocks       | The blocks a validator should have made in an interval: its part of all blocks made, by TON's rule. |
 | stake fee             | The value a DePool asks with each instruction and partly returns.                        |
 | staking account       | The account whose balance a solo or nominator validator stakes: the Safe, or the contract. |
 | state directory       | Where evernode keeps everything it owns. `/var/lib/ever-validator` by default.           |

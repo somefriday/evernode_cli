@@ -143,6 +143,38 @@ pub fn utc(t: u32) -> String {
     format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}Z", s / 3600, s / 60 % 60, s % 60)
 }
 
+/// A time in UTC, as `2026-12-08T09:00:00Z` or as [`utc`] prints it; the seconds may be left out.
+pub fn parse_utc(text: &str) -> anyhow::Result<u32> {
+    let wrong = || anyhow::anyhow!("{text:?} is not a time in UTC, such as 2026-12-08T09:00:00Z");
+    let body = text.trim().strip_suffix('Z').ok_or_else(wrong)?;
+    let (date, time) = body.split_once(['T', ' ']).ok_or_else(wrong)?;
+    let number = |part: &str, digits: usize| -> anyhow::Result<i64> {
+        anyhow::ensure!(part.len() == digits && part.bytes().all(|b| b.is_ascii_digit()), wrong());
+        Ok(part.parse()?)
+    };
+    let date: Vec<&str> = date.split('-').collect();
+    let time: Vec<&str> = time.split(':').collect();
+    let ([y, mo, d], [h, mi, rest @ ..]) = (date.as_slice(), time.as_slice()) else { return Err(wrong()) };
+    let (year, month, day) = (number(y, 4)?, number(mo, 2)?, number(d, 2)?);
+    let (hour, minute) = (number(h, 2)?, number(mi, 2)?);
+    let second = match rest {
+        [] => 0,
+        [s] => number(s, 2)?,
+        _ => return Err(wrong()),
+    };
+    anyhow::ensure!(hour < 24 && minute < 60 && second < 60, wrong());
+    // days since 1970-01-01 (H. Hinnant's algorithm)
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    let t = u32::try_from(days * 86_400 + hour * 3_600 + minute * 60 + second).map_err(|_| wrong())?;
+    // a day the month does not have comes back as another date
+    anyhow::ensure!(utc(t)[..10] == format!("{year:04}-{month:02}-{day:02}"), wrong());
+    Ok(t)
+}
+
 /// A duration as `4h05m`, `12m30s` or `40s`.
 pub fn span(seconds: u32) -> String {
     match seconds {
@@ -164,6 +196,17 @@ fn until(t: u32, now: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_in_utc_reads_back() {
+        assert_eq!(parse_utc("2026-11-06T14:11:24Z").unwrap(), END);
+        assert_eq!(parse_utc(&utc(END)).unwrap(), END);
+        assert_eq!(parse_utc("2026-11-06T14:11Z").unwrap(), END - 24);
+        assert_eq!(parse_utc("2024-02-29T00:00:00Z").unwrap(), 1_709_164_800);
+        for wrong in ["2026-11-06T14:11:24", "2026-11-06T14:11:24+00:00", "2026-02-30T00:00Z", "2026-13-01T00:00Z", "2026-11-06T24:00Z", "1796730000", "2026-11-6T14:11Z", ""] {
+            assert!(parse_utc(wrong).is_err(), "{wrong}");
+        }
+    }
 
     /// Mainnet p15, read 2026-11-05.
     const MAINNET: ElectionTiming = ElectionTiming { elected_for: 65_536, start_before: 32_768, end_before: 8_192 };

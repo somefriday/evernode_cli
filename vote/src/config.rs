@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 
 use anyhow::{Context, Result, bail, ensure};
-use tycho_types::models::{Account, AccountState, OptionalAccount, StdAddr};
+use tycho_types::models::{Account, AccountState, CatchainConfig, OptionalAccount, StdAddr};
 use tycho_types::prelude::*;
 
 pub use crate::timeline::{ElectionTiming, Timeline};
@@ -105,6 +105,16 @@ impl ConfigAccount {
     /// p36: the next validator set, once elected; it becomes p34 at its `utime_since`.
     pub fn next_vset(&self) -> Result<Option<ValidatorSet>> {
         self.param(36)?.map(ValidatorSet::parse).transpose()
+    }
+
+    /// p32: the previous validator set, which validated until the current one began.
+    pub fn previous_vset(&self) -> Result<Option<ValidatorSet>> {
+        self.param(32)?.map(ValidatorSet::parse).transpose()
+    }
+
+    /// p28: how ever-node draws each shard's group of validators.
+    pub fn catchain(&self) -> Result<CatchainConfig> {
+        self.required(28)?.parse::<CatchainConfig>().context("param 28 is not a catchain config")
     }
 
     /// p15: how long a round lasts and when its elections open and close.
@@ -411,6 +421,8 @@ pub struct ValidatorSet {
     pub cell: Cell,
     pub utime_since: u32,
     pub utime_until: u32,
+    /// the first `main` validators also validate the masterchain
+    pub main: u16,
     pub total_weight: u64,
     pub list: Vec<Validator>,
 }
@@ -427,11 +439,11 @@ pub struct Validator {
 impl ValidatorSet {
     pub fn parse(cell: Cell) -> Result<Self> {
         let mut cs = cell.as_slice()?;
-        ensure!(cs.load_u8()? == 0x12, "p34 is not validators_ext#12");
+        ensure!(cs.load_u8()? == 0x12, "a validator set is not validators_ext#12");
         let utime_since = cs.load_u32()?;
         let utime_until = cs.load_u32()?;
-        cs.load_u16()?;
-        cs.load_u16()?;
+        cs.load_u16()?; // total
+        let main = cs.load_u16()?;
         let total_weight = cs.load_u64()?;
         let dict = Dict::<u16, ValidatorDescr>::load_from(&mut cs)?;
         let mut list = Vec::new();
@@ -439,7 +451,7 @@ impl ValidatorSet {
             let (idx, d) = item?;
             list.push(Validator { idx, public_key: d.public_key, weight: d.weight, votable: d.tag & !0x20 == 0x53, tag: d.tag });
         }
-        Ok(Self { cell, utime_since, utime_until, total_weight, list })
+        Ok(Self { cell, utime_since, utime_until, main, total_weight, list })
     }
 
     pub fn id(&self) -> HashBytes {

@@ -47,8 +47,9 @@ class ComplaintGroupTests(unittest.TestCase):
         store.assert_not_called()
         return code, out.getvalue() + err.getvalue()
 
-    def test_list_and_show_reach_the_engine_with_the_endpoint_on_a_pipe_and_no_root(self):
-        for argv, expected in ((["list"], ["list"]), (["show", HASH], ["show", HASH])):
+    def test_each_command_reaches_the_engine_with_the_endpoint_on_a_pipe_and_no_root(self):
+        count = ["count", "--validator", "3f9a1b2c", "--from", "2026-12-08T06:00:00Z", "--to", "2026-12-08T07:00:00Z"]
+        for argv, expected in ((["list"], ["list"]), (["show", HASH], ["show", HASH]), (count, count)):
             with self.subTest(argv=argv):
                 self.log.unlink(missing_ok=True)
                 code, _ = self.complaint(*argv, "--endpoint", "http://gql/graphql")

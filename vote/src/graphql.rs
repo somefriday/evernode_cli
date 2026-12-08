@@ -248,6 +248,89 @@ impl Graphql {
     }
 }
 
+/// A masterchain block found by its sequence number.
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub hash: HashBytes,
+    pub time: u32,
+}
+
+/// Blocks counted over an interval: masterchain blocks by sequence number, shardchain blocks by time.
+#[derive(Debug)]
+pub struct Counted {
+    /// the masterchain blocks just before the first, the first, the last and just after the last; `None`
+    /// where the endpoint holds none
+    pub edges: [Option<Block>; 4],
+    /// the first masterchain block made at or after the round's start
+    pub round_first: u32,
+    pub mc_total: u64,
+    pub mc_made: u64,
+    pub shard_total: u64,
+    pub shard_made: u64,
+}
+
+const MASTERCHAIN: &str = r#"workchain: -1, shard: "8000000000000000""#;
+
+impl Graphql {
+    /// The first masterchain blocks made at or after `from` and at or after `to`, and when the newest one
+    /// was made: one query. Past its newest block the endpoint answers with the number the next one gets.
+    pub fn masterchain_at(&self, from: u32, to: u32) -> Result<(u32, u32, u32)> {
+        let data = self.query(
+            &format!(
+                "{{ blockchain {{ a: master_seq_no_range(time_start: {from}) {{ start }} b: master_seq_no_range(time_start: {to}) {{ start }}
+                    blocks(workchain: -1, last: 1) {{ edges {{ node {{ gen_utime }} }} }} }} }}"
+            ),
+            serde_json::json!({}),
+        )?;
+        let number = |path: &str| -> Result<u32> {
+            Ok(u32::try_from(data.pointer(path).and_then(|v| v.as_u64()).with_context(|| format!("GraphQL: no {path}"))?)?)
+        };
+        Ok((number("/blockchain/a/start")?, number("/blockchain/b/start")?, number("/blockchain/blocks/edges/0/node/gen_utime")?))
+    }
+
+    /// Counts the masterchain blocks `first..=last` and the shardchain blocks made from `from` to before
+    /// `to`, all of them and those `key` made, with the masterchain blocks on the edges and the first one
+    /// made at or after `since`: one query. The server counts; no block is fetched.
+    pub fn count_blocks(&self, first: u32, last: u32, from: u32, to: u32, since: u32, key: &HashBytes) -> Result<Counted> {
+        ensure!(first > 0 && first <= last, "no masterchain block to count");
+        let block = |name: &str, seq_no: u32| format!("{name}: block_by_seq_no({MASTERCHAIN}, seq_no: {seq_no}) {{ hash gen_utime }}");
+        let mc = format!("workchain_id: {{eq: -1}}, seq_no: {{ge: {first}, le: {last}}}");
+        let shard = format!("workchain_id: {{ne: -1}}, gen_utime: {{ge: {from}, lt: {to}}}");
+        let made = format!(r#", created_by: {{eq: "{key}"}}"#);
+        let count = |name: &str, filter: &str| format!("{name}: aggregateBlocks(filter: {{{filter}}}, fields: [{{fn: COUNT}}])");
+        let query = format!(
+            "{{ blockchain {{ {} {} {} {} round: master_seq_no_range(time_start: {since}) {{ start }} }} {} {} {} {} }}",
+            block("before", first - 1),
+            block("first", first),
+            block("last", last),
+            block("after", last + 1),
+            count("mc", &mc),
+            count("mc_made", &format!("{mc}{made}")),
+            count("shard", &shard),
+            count("shard_made", &format!("{shard}{made}")),
+        );
+        let data = self.query(&query, serde_json::json!({}))?;
+        let edge = |name: &str| -> Result<Option<Block>> {
+            let Some(b) = data.pointer(&format!("/blockchain/{name}")).filter(|b| !b.is_null()) else { return Ok(None) };
+            Ok(Some(Block {
+                hash: b["hash"].as_str().context("a block without hash")?.parse()?,
+                time: u32::try_from(b["gen_utime"].as_u64().context("a block without gen_utime")?)?,
+            }))
+        };
+        let total = |name: &str| -> Result<u64> {
+            Ok(data.pointer(&format!("/{name}/0")).and_then(|v| v.as_str()).with_context(|| format!("GraphQL: no count {name}"))?.parse()?)
+        };
+        Ok(Counted {
+            edges: [edge("before")?, edge("first")?, edge("last")?, edge("after")?],
+            round_first: u32::try_from(data.pointer("/blockchain/round/start").and_then(|v| v.as_u64()).context("GraphQL: no round start")?)?,
+            mc_total: total("mc")?,
+            mc_made: total("mc_made")?,
+            shard_total: total("shard")?,
+            shard_made: total("shard_made")?,
+        })
+    }
+}
+
 /// [`Graphql::past`], given the endpoint's newest masterchain block time and the wall clock.
 fn past_expiry(expire_at: u32, newest_block: u32, now: u64) -> Result<bool> {
     let decided_at = expire_at + INDEXING_GRACE;
