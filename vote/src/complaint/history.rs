@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use tycho_types::abi::{AbiValue, Contract};
 use tycho_types::models::{AnyAddr, StdAddr};
 use tycho_types::prelude::*;
@@ -133,9 +133,23 @@ impl Whose {
     /// which names its owner where the bids show one.
     pub fn find(text: &str, rounds: &[Past], owners: &Owners) -> Result<Self> {
         let text = text.trim();
-        if text.contains(':') {
-            let address: StdAddr = text.parse().with_context(|| format!("{text} is not an address"))?;
-            let address = owners.depools.get(&address).cloned().unwrap_or(address);
+        if let Some((_, hex)) = text.split_once(':') {
+            let address = match text.parse::<StdAddr>() {
+                Ok(address) => owners.depools.get(&address).cloned().unwrap_or(address),
+                Err(_) => {
+                    // the start of an address, as the table shows it
+                    ensure!(hex.len() >= 8 && hex.chars().all(|c| c.is_ascii_hexdigit()), "{text} is not an address, nor its start with 8 hex digits or more");
+                    let wanted = text.to_ascii_lowercase();
+                    let mut found: Vec<StdAddr> = owners.of.values().filter(|o| o.to_string().starts_with(&wanted)).cloned().collect();
+                    found.sort_by_key(|a| a.to_string());
+                    found.dedup();
+                    match found.as_slice() {
+                        [one] => one.clone(),
+                        [] => bail!("no validator of this interval stakes from an address starting with {text}"),
+                        _ => bail!("{} addresses of this interval start with {text}: give more of it", found.len()),
+                    }
+                }
+            };
             ensure!(owners.of.values().any(|owner| *owner == address), "{address} staked for no validator of this interval");
             return Ok(Whose::Owner(address));
         }
@@ -157,6 +171,19 @@ impl Whose {
             _ => bail!("{} keys of this interval start with {wanted}: give more of it", keys.len()),
         };
         Ok(owners.of.get(&key).map_or(Whose::Key(key), |owner| Whose::Owner(owner.clone())))
+    }
+
+    /// The owner `owners` names for `key`, else the key itself.
+    pub fn of(key: &HashBytes, owners: &Owners) -> Self {
+        owners.of.get(key).map_or(Whose::Key(*key), |owner| Whose::Owner(owner.clone()))
+    }
+
+    /// How the table names it: an address's workchain and first 8 hex digits, or a key's first 8.
+    pub fn short(&self) -> String {
+        match self {
+            Whose::Owner(address) => format!("{}:{}", address.workchain, &address.address.to_string()[..8]),
+            Whose::Key(key) => format!("key {}", &key.to_string()[..8]),
+        }
     }
 
     /// Whether `key` is one of the keys counted.
@@ -240,5 +267,11 @@ mod tests {
         }
         let stranger = format!("-1:{}", "d".repeat(64));
         assert!(found(&stranger).err().unwrap().to_string().ends_with("staked for no validator of this interval"));
+        // the start of an address, as the table shows it
+        assert!(found("-1:aaaaaaaa").unwrap() == Whose::Owner(wallet.clone()));
+        assert_eq!(Whose::Owner(wallet).short(), "-1:aaaaaaaa");
+        assert_eq!(Whose::Key(HashBytes([4; 32])).short(), "key 04040404");
+        assert_eq!(found("-1:aaaa").err().unwrap().to_string(), "-1:aaaa is not an address, nor its start with 8 hex digits or more");
+        assert_eq!(found("0:dddddddd").err().unwrap().to_string(), "no validator of this interval stakes from an address starting with 0:dddddddd");
     }
 }

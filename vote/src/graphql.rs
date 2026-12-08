@@ -278,9 +278,9 @@ pub struct Counted {
     /// where the endpoint holds none
     pub edges: [Option<Block>; 4],
     pub mc_total: u64,
-    pub mc_made: u64,
     pub shard_total: u64,
-    pub shard_made: u64,
+    /// each key's masterchain and shardchain blocks, in the order the keys were given
+    pub made: Vec<(u64, u64)>,
 }
 
 const MASTERCHAIN: &str = r#"workchain: -1, shard: "8000000000000000""#;
@@ -437,25 +437,31 @@ impl Graphql {
     }
 
     /// Counts the masterchain blocks `first..=last` and the shardchain blocks made from `from` to before
-    /// `to`, all of them and those `key` made, with the masterchain blocks on the edges: one query. The
-    /// server counts; no block is fetched.
-    pub fn count_blocks(&self, first: u32, last: u32, from: u32, to: u32, key: &HashBytes) -> Result<Counted> {
+    /// `to`, all of them and those each of `keys` made, with the masterchain blocks on the edges: one query.
+    /// The server counts; no block is fetched.
+    pub fn count_blocks(&self, first: u32, last: u32, from: u32, to: u32, keys: &[HashBytes]) -> Result<Counted> {
         ensure!(first > 0 && first <= last, "no masterchain block to count");
         let block = |name: &str, seq_no: u32| format!("{name}: block_by_seq_no({MASTERCHAIN}, seq_no: {seq_no}) {{ hash gen_utime }}");
         let mc = format!("workchain_id: {{eq: -1}}, seq_no: {{ge: {first}, le: {last}}}");
         let shard = format!("workchain_id: {{ne: -1}}, gen_utime: {{ge: {from}, lt: {to}}}");
-        let made = format!(r#", created_by: {{eq: "{key}"}}"#);
         let count = |name: &str, filter: &str| format!("{name}: aggregateBlocks(filter: {{{filter}}}, fields: [{{fn: COUNT}}])");
+        let made: Vec<String> = keys
+            .iter()
+            .enumerate()
+            .flat_map(|(i, key)| {
+                let by = format!(r#", created_by: {{eq: "{key}"}}"#);
+                [count(&format!("m{i}"), &format!("{mc}{by}")), count(&format!("s{i}"), &format!("{shard}{by}"))]
+            })
+            .collect();
         let query = format!(
-            "{{ blockchain {{ {} {} {} {} }} {} {} {} {} }}",
+            "{{ blockchain {{ {} {} {} {} }} {} {} {} }}",
             block("before", first - 1),
             block("first", first),
             block("last", last),
             block("after", last + 1),
             count("mc", &mc),
-            count("mc_made", &format!("{mc}{made}")),
             count("shard", &shard),
-            count("shard_made", &format!("{shard}{made}")),
+            made.join(" "),
         );
         let data = self.query(&query, serde_json::json!({}))?;
         let edge = |name: &str| -> Result<Option<Block>> {
@@ -471,9 +477,8 @@ impl Graphql {
         Ok(Counted {
             edges: [edge("before")?, edge("first")?, edge("last")?, edge("after")?],
             mc_total: total("mc")?,
-            mc_made: total("mc_made")?,
             shard_total: total("shard")?,
-            shard_made: total("shard_made")?,
+            made: (0..keys.len()).map(|i| Ok((total(&format!("m{i}"))?, total(&format!("s{i}"))?))).collect::<Result<_>>()?,
         })
     }
 }

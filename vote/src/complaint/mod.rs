@@ -31,6 +31,7 @@ use crate::graphql::Graphql;
 use crate::node::Net;
 use crate::timeline::{span, utc};
 use count::{Count, Evidence, Interval, Round, When};
+use rule::Estimate;
 use simulate::{Outcome, Plan};
 
 #[derive(Subcommand)]
@@ -44,10 +45,11 @@ pub enum Cmd {
     },
     /// Count a validator's blocks over an interval, against its share, with an estimate
     Count {
-        /// the validator: the address it stakes from (a DePool's, or one of its proxies'), or a public key or its
-        /// first 8 hex digits or more
+        /// the validator: the address it stakes from (a DePool's, or one of its proxies'; its start with 8 hex digits
+        /// or more will do), or a public key or its first 8 hex digits or more; without it, every validator of the
+        /// interval, worst first
         #[arg(long, allow_hyphen_values = true)]
-        validator: String,
+        validator: Option<String>,
         /// the interval's start: a UTC date or time (2026-12-08, 2026-12-08T09:00:00Z), or a masterchain block number
         #[arg(long)]
         from: String,
@@ -146,7 +148,7 @@ pub fn run(net: &Net, cmd: Cmd) -> Result<()> {
             let view = View::read(net)?;
             show(&view, net.chain()?, &hash, saving(&view))
         }
-        Cmd::Count { validator, from, to, yes } => count_blocks(net, &validator, &from, &to, yes),
+        Cmd::Count { validator, from, to, yes } => count_blocks(net, validator.as_deref(), &from, &to, yes),
         Cmd::File { validator, from, to, fine, fine_share, dry_run, yes, lock } => {
             return file::file(net, file::Filing { validator, from, to, fine, fine_share, yes, dry_run, lock });
         }
@@ -386,15 +388,18 @@ fn recount(view: &View, chain: &Graphql, election: &Past, c: &Complaint, claimed
 }
 
 /// `complaint count`: the validator's blocks over the interval, round by round and in all, with the estimate.
-fn count_blocks(net: &Net, validator: &str, from: &str, to: &str, yes: bool) -> Result<Vec<String>> {
+fn count_blocks(net: &Net, validator: Option<&str>, from: &str, to: &str, yes: bool) -> Result<Vec<String>> {
     let (from, to) = When::flags(from, to)?;
     let chain = net.chain()?;
     let interval = Interval::of(chain, from, to)?;
     let cfg = net.config()?;
     let elected_for = cfg.election_timing()?.elected_for;
-    long_range(interval.from, interval.to, elected_for, yes)?;
+    long_range(interval.from, interval.to, elected_for, if validator.is_some() { 5 } else { 7 }, yes)?;
     let pasts = history::rounds(chain, elected_for, interval.from, interval.to)?;
     let owners = history::owners(chain, &cfg, &pasts)?;
+    let Some(validator) = validator else {
+        return count_table(chain, &cfg, &interval, pasts, &owners);
+    };
     let whose = history::Whose::find(validator, &pasts, &owners)?;
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
     let (parts, total) = count::count_range(chain, &rounds, &cfg.catchain()?, |key| whose.holds(key, &owners), interval.from, interval.to)?;
@@ -442,9 +447,50 @@ fn count_blocks(net: &Net, validator: &str, from: &str, to: &str, yes: bool) -> 
     Ok(lines)
 }
 
+/// `complaint count` without `--validator`: every validator elected in the interval, worst first.
+fn count_table(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pasts: Vec<history::Past>, owners: &history::Owners) -> Result<Vec<String>> {
+    let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
+    let (range, rows) = count::count_all(chain, &rounds, &cfg.catchain()?, |key| history::Whose::of(key, owners), interval.from, interval.to)?;
+    interval.check(&range)?;
+    let flagged = rows.iter().filter(|r| r.count.estimate() != Estimate::Fine).count();
+    let several = rows.iter().any(|r| r.several);
+    let mut table: Vec<Vec<String>> = vec![
+        ["", "", "masterchain", "", "", "shardchains", "", "", ""].map(String::from).to_vec(),
+        ["validator", "rounds", "made", "missed", "%", "made", "missed", "%", "estimate"].map(String::from).to_vec(),
+    ];
+    for row in &rows {
+        let mut cells = vec![format!("{}{}", row.who.short(), if row.several { "*" } else { "" })];
+        cells.extend(row.cells());
+        table.push(cells);
+    }
+    let widths: Vec<usize> = (0..9).map(|c| table.iter().skip(1).map(|r| r[c].chars().count()).max().unwrap_or(0)).collect();
+    let mut lines = vec![
+        format!("Blocks {}: {} round(s), {} validators.", range.interval(), rounds.iter().filter(|r| r.start < interval.to && r.end.is_none_or(|e| e > interval.from)).count(), rows.len()),
+        format!("{} masterchain and {} shardchain blocks. Worst first:", grouped(range.mc_total as u128), grouped(range.shard_total as u128)),
+        String::new(),
+    ];
+    for (i, row) in table.iter().enumerate() {
+        let cells: Vec<String> = row
+            .iter()
+            .zip(&widths)
+            .enumerate()
+            .map(|(c, (cell, w))| if c == 0 || c == 8 || i == 0 { format!("{cell:<w$}") } else { format!("{cell:>w$}") })
+            .collect();
+        lines.push(format!("  {}", cells.join("  ").trim_end()));
+    }
+    lines.push(String::new());
+    lines.push(format!("{flagged} of {} have an estimate of moderate or severe.", rows.len()));
+    if several {
+        lines.push("* held several keys in one set: they are counted together.".into());
+    }
+    lines.push("--validator shows one in full: an address, or its start as shown here.".into());
+    Ok(lines)
+}
+
 /// An interval of more than two rounds takes many reads of the endpoint: say so and ask, unless `yes`.
-fn long_range(from: u32, to: u32, elected_for: u32, yes: bool) -> Result<()> {
-    let Some(question) = long_question(from, to, elected_for) else { return Ok(()) };
+/// `reads`: about how many reads a round takes.
+fn long_range(from: u32, to: u32, elected_for: u32, reads: u32, yes: bool) -> Result<()> {
+    let Some(question) = long_question(from, to, elected_for, reads) else { return Ok(()) };
     if yes {
         return Ok(());
     }
@@ -454,14 +500,14 @@ fn long_range(from: u32, to: u32, elected_for: u32, yes: bool) -> Result<()> {
 }
 
 /// What an interval of more than two rounds of `elected_for` asks before it is counted.
-fn long_question(from: u32, to: u32, elected_for: u32) -> Option<String> {
+fn long_question(from: u32, to: u32, elected_for: u32, reads: u32) -> Option<String> {
     let rounds = (to - from).div_ceil(elected_for.max(1));
     (rounds > 2).then(|| {
         format!(
             "From {} to {} is about {rounds} rounds: counting them reads the endpoint about {} times and can take minutes. Go on?",
             utc(from),
             utc(to),
-            5 * rounds
+            reads * rounds
         )
     })
 }
@@ -812,11 +858,11 @@ mod tests {
     #[test]
     fn an_interval_of_more_than_two_rounds_asks_first() {
         let round = 65_536;
-        assert_eq!(long_question(1_796_000_000, 1_796_000_000 + 2 * round, round), None);
+        assert_eq!(long_question(1_796_000_000, 1_796_000_000 + 2 * round, round, 5), None);
         assert_eq!(
-            long_question(1_796_000_000, 1_796_000_000 + 2 * round + 1, round).unwrap(),
+            long_question(1_796_000_000, 1_796_000_000 + 2 * round + 1, round, 5).unwrap(),
             "From 2026-11-30 00:53:20Z to 2026-12-01 13:17:53Z is about 3 rounds: counting them reads the endpoint about 15 times and can take minutes. Go on?"
         );
-        assert!(long_range(1_796_000_000, 1_796_000_000 + 9 * round, round, true).is_ok());
+        assert!(long_range(1_796_000_000, 1_796_000_000 + 9 * round, round, 5, true).is_ok());
     }
 }

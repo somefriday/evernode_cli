@@ -84,8 +84,9 @@ Commands: [`complaint count`](../complaint/count.md), and the recount in
    minimum stake, from an hour before its elections opened (param 15) to the set's start. A bid's
    sender owns the key it names (`history::owners`). A sender that answers a DePool proxy's
    `getProxyInfo` counts as that DePool.
-3. `--validator`: an address follows the keys its owner held, a proxy standing for its DePool. A key
-   follows its owner's keys, or itself alone where no bid names its owner (`history::Whose`).
+3. `--validator`: an address, or its start with 8 hex digits or more, follows the keys its owner
+   held, a proxy standing for its DePool. A key follows its owner's keys, or itself alone where no
+   bid names its owner (`history::Whose`).
 4. For each round's part of the interval in which a followed key is in the set, steps 5 to 9; the
    recount in `show` takes its one round.
 5. The endpoint gives the first masterchain block made at or after the part's start, the first at or
@@ -110,6 +111,10 @@ Commands: [`complaint count`](../complaint/count.md), and the recount in
    expected less the made.
 10. The sums over the parts, judged as one count: the estimate, below (`count::count_range`,
     `rule::judged`). Over more than one round the output has a line per round, then the sums.
+11. Without `--validator`, every key of each round's set is counted, 20 keys to a query
+    (`count::tally`), and the counts are summed by owner as step 2 names them, a key no bid names on
+    its own (`count::count_all`). The rows go worst first, by the part of the share made on the chain
+    each is judged by.
 
 **The estimate**
 

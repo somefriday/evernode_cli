@@ -305,12 +305,12 @@ A pool's stake has to be large enough to be elected, as a solo stake does; one t
 
 ## Complaints
 
-| Command                                       | What it does                                                          |
-| --------------------------------------------- | --------------------------------------------------------------------- |
-| [`complaint list`](complaint/list.md)         | List the complaints in every election whose stakes the elector holds. |
-| [`complaint show`](complaint/show.md)         | Show one complaint in full: whom it accuses, the fine, the votes.     |
-| [`complaint count`](complaint/count.md)       | Count a validator's blocks over an interval, with an estimate.        |
-| [`complaint simulate`](complaint/simulate.md) | Play a complaint to its end on a copy of the elector.                 |
-| [`complaint file`](complaint/file.md)         | File a complaint, with the count as its evidence.                     |
-| [`complaint vote`](complaint/vote.md)         | Vote for a complaint, after counting its evidence again.              |
-| [`complaint collect`](complaint/collect.md)   | Collect the filing wallet's rewards from the elector.                 |
+| Command                                       | What it does                                                             |
+| --------------------------------------------- | ------------------------------------------------------------------------ |
+| [`complaint list`](complaint/list.md)         | List the complaints in every election whose stakes the elector holds.    |
+| [`complaint show`](complaint/show.md)         | Show one complaint in full: whom it accuses, the fine, the votes.        |
+| [`complaint count`](complaint/count.md)       | Count blocks over an interval, one validator's or all, with an estimate. |
+| [`complaint simulate`](complaint/simulate.md) | Play a complaint to its end on a copy of the elector.                    |
+| [`complaint file`](complaint/file.md)         | File a complaint, with the count as its evidence.                        |
+| [`complaint vote`](complaint/vote.md)         | Vote for a complaint, after counting its evidence again.                 |
+| [`complaint collect`](complaint/collect.md)   | Collect the filing wallet's rewards from the elector.                    |
