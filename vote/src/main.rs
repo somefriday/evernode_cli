@@ -384,19 +384,22 @@ impl std::error::Error for Stop {}
 const UNDER_EVERNODE: &str = "EVERNODE_VOTE_WRAPPED";
 /// The options evernode sets itself (`--net`, `--lock`) or refuses (`--from`, `--secret`).
 const SET_BY_EVERNODE: [&str; 4] = ["net", "lock", "from", "secret"];
+/// The same in the complaint commands, whose `--from` is an interval's start, which the operator gives.
+const SET_BY_EVERNODE_IN_COMPLAINTS: [&str; 2] = ["net", "lock"];
 
 /// The command line, with evernode's view of the help when evernode runs this binary.
 fn command(under_evernode: bool) -> clap::Command {
     // evernode always passes --net, so it is not shown as required either: hidden options still show in the usage
     // line while they are required
-    fn hide(cmd: clap::Command) -> clap::Command {
-        cmd.mut_args(|arg| if SET_BY_EVERNODE.contains(&arg.get_id().as_str()) { arg.hide(true).required(false) } else { arg })
-            .mut_subcommands(hide)
+    fn hide(cmd: clap::Command, ids: &'static [&'static str]) -> clap::Command {
+        let ids = if cmd.get_name() == "complaint" { &SET_BY_EVERNODE_IN_COMPLAINTS[..] } else { ids };
+        cmd.mut_args(|arg| if ids.contains(&arg.get_id().as_str()) { arg.hide(true).required(false) } else { arg })
+            .mut_subcommands(|sub| hide(sub, ids))
     }
     let cmd = <Cli as clap::CommandFactory>::command();
     // evernode runs the complaint commands as a group of its own, evernode complaint, and the others as evernode vote
     let group = if std::env::args().nth(1).as_deref() == Some("complaint") { "evernode" } else { "evernode vote" };
-    if under_evernode { hide(cmd.bin_name(group)) } else { cmd }
+    if under_evernode { hide(cmd.bin_name(group), &SET_BY_EVERNODE) } else { cmd }
 }
 
 fn main() -> Result<()> {
@@ -725,6 +728,18 @@ mod tests {
         let direct = help(false, "propose");
         assert!(["--net <NET>", "--from <FROM>", "--lock <FILE>"].iter().all(|o| direct.contains(o)), "{direct}");
         assert!(help(false, "mint-wallet").contains("--secret <SECRET>"));
+    }
+
+    /// A complaint command's `--from` is an interval's start, which the operator gives: evernode's view of its
+    /// help keeps it, and leaves out only `--net`.
+    #[test]
+    fn the_complaint_commands_keep_their_from_under_evernode() {
+        let mut cmd = command(true);
+        cmd.build();
+        let complaint = cmd.find_subcommand_mut("complaint").expect("the complaint group");
+        assert!(!complaint.render_help().to_string().contains("--net"));
+        let shown = complaint.find_subcommand_mut("count").expect("count").render_help().to_string();
+        assert!(shown.contains("--from <FROM>") && shown.contains("--to <TO>"), "{shown}");
     }
 
     /// The voting guide gave validators `check-elector`: the earlier name still runs the review, and no help
