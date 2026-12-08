@@ -13,6 +13,7 @@ mod burn;
 mod campaign;
 mod config;
 mod control;
+mod elector;
 mod elector_check;
 mod emulate;
 mod follow;

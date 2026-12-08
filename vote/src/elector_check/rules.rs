@@ -7,11 +7,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use anyhow::Result;
-use ever_block::{Cell, Deserializable, Grams, HashmapType, SliceData, UInt256};
+use ever_block::{SliceData, UInt256};
 
-use super::messages;
-use super::sandbox::{EVER, Input, account_id, dict};
+use crate::elector::messages;
+use crate::elector::sandbox::{EVER, Input, account_id};
+use crate::elector::storage;
 use super::scenarios::{Filed, Rec, Record, Vote};
 
 /// The rules, by the name the report gives each.
@@ -26,68 +26,6 @@ pub struct Violation {
     pub rule: &'static str,
     pub step: Option<&'static str>,
     pub text: String,
-}
-
-/// What the elector owes, from its storage (TON's layout).
-struct Books {
-    credits: HashMap<UInt256, u128>,
-    /// the open election's stakes; nothing once the election is finished, when they are frozen or credited
-    open: u128,
-    past: HashMap<u32, Past>,
-    grams: u128,
-}
-
-struct Past {
-    total: u128,
-    bonuses: u128,
-    /// each frozen stake, by the validator's public key
-    frozen: HashMap<UInt256, u128>,
-}
-
-impl Books {
-    fn owed(&self) -> u128 {
-        self.credits.values().sum::<u128>() + self.open + self.past.values().map(|p| p.total + p.bonuses).sum::<u128>() + self.grams
-    }
-}
-
-fn grams(s: &mut SliceData) -> ever_block::Result<u128> {
-    Ok(Grams::construct_from(s)?.as_u128())
-}
-
-fn books(data: &Cell) -> Result<Books> {
-    let mut s = SliceData::load_cell(data.clone())?;
-    let open = match s.get_next_bit()? {
-        true => {
-            let mut e = SliceData::load_cell(s.checked_drain_reference()?)?;
-            e.move_by(32 + 32)?;
-            grams(&mut e)?;
-            let total = grams(&mut e)?;
-            dict(256, &mut e)?;
-            e.get_next_bit()?;
-            if e.get_next_bit()? { 0 } else { total }
-        }
-        false => 0,
-    };
-    let mut credits = HashMap::new();
-    dict(256, &mut s)?.iterate_slices(|mut key, mut value| {
-        credits.insert(key.get_next_hash()?, grams(&mut value)?);
-        Ok(true)
-    })?;
-    let mut past = HashMap::new();
-    dict(32, &mut s)?.iterate_slices(|mut key, mut value| {
-        let id = key.get_next_u32()?;
-        value.move_by(32 + 32 + 256)?;
-        let mut frozen = HashMap::new();
-        dict(256, &mut value)?.iterate_slices(|mut key, mut entry| {
-            let public = key.get_next_hash()?;
-            entry.move_by(256 + 64)?;
-            frozen.insert(public, grams(&mut entry)?);
-            Ok(true)
-        })?;
-        past.insert(id, Past { total: grams(&mut value)?, bonuses: grams(&mut value)?, frozen });
-        Ok(true)
-    })?;
-    Ok(Books { credits, open, past, grams: grams(&mut s)? })
 }
 
 fn tokens(nano: u128) -> String {
@@ -119,7 +57,7 @@ fn one(
 ) -> Vec<Violation> {
     let mut found = Vec::new();
     let mut broke = |rule: &'static str, text: String| found.push(Violation { rule, step: label, text });
-    let (Ok(before), Ok(after)) = (books(&record.before.data), books(&record.after.data)) else {
+    let (Ok(before), Ok(after)) = (storage::read(&record.before.data), storage::read(&record.after.data)) else {
         broke("books", "the elector's storage cannot be read".into());
         return found;
     };
@@ -133,8 +71,9 @@ fn one(
         broke("authority", "the code changes on something other than a message from the config contract".into());
     }
     // 3. fines: a frozen stake falls only when 2/3 of the set's weight voted for it, once, by no more than the fine
-    for (id, past) in &after.past {
-        let Some(old) = before.past.get(id) else { continue };
+    for past in &after.past {
+        let id = past.id;
+        let Some(old) = before.past.iter().find(|p| p.id == id) else { continue };
         for (key, stake) in &past.frozen {
             let Some(was) = old.frozen.get(key).filter(|was| *was > stake) else { continue };
             let taken = was - stake;
@@ -159,7 +98,7 @@ fn one(
                     broke("fines", format!("a frozen stake falls by {} tokens with votes of {}% of the set's weight, under 2/3", tokens(taken), weight * 100 / vote.total.max(1) as u128));
                 }
             }
-            if fined.insert((*id, key.clone()), taken).is_some() {
+            if fined.insert((id, key.clone()), taken).is_some() {
                 broke("fines", "the same complaint takes a fine twice".into());
             }
             match votes.and_then(|(_, filed)| filed) {
@@ -245,10 +184,10 @@ pub fn check(rec: &Rec) -> Vec<Violation> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::elector_check::sandbox::{Run, Sandbox, Sent, Trace, masterchain};
+    use crate::elector::sandbox::{Run, Sandbox, Sent, Trace, masterchain};
     use crate::elector_check::scenarios::{Filed, Snapshot, Vote};
     use crate::elector_check::states::{Ctx, Weights};
-    use ever_block::{BuilderData, ConfigParams, HashmapE, IBitstring, Serializable};
+    use ever_block::{BuilderData, Cell, ConfigParams, Grams, HashmapE, HashmapType, IBitstring, Serializable};
 
     const OWNER: [u8; 32] = [1; 32];
     const TARGET: [u8; 32] = [3; 32];
@@ -331,9 +270,9 @@ mod tests {
 
     #[test]
     fn what_the_elector_owes_is_its_credits_its_frozen_stakes_their_bonuses_and_its_grams() {
-        let read = books(&storage(100, 1_000, 3)).unwrap();
+        let read = storage::read(&storage(100, 1_000, 3)).unwrap();
         assert_eq!(read.owed(), 100 + 1_000 + 40 + 3);
-        assert_eq!(read.past[&9].frozen[&UInt256::from(TARGET)], 1_000);
+        assert_eq!(read.past.iter().find(|p| p.id == 9).unwrap().frozen[&UInt256::from(TARGET)], 1_000);
         assert_eq!(RULES, ["books", "stakes", "fines", "authority", "recovery"]);
     }
 

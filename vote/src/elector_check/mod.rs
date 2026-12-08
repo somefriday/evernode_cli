@@ -13,10 +13,8 @@
 
 mod cases;
 mod coverage;
-mod messages;
 mod report;
 mod rules;
-mod sandbox;
 mod scenarios;
 mod states;
 
@@ -135,7 +133,7 @@ fn suite(cfg: &ConfigAccount, current: &Cell, candidate: &Cell, data: &Cell) -> 
     let params = to(&cfg.params.root().clone().context("the config has no params")?)?;
     let config = UInt256::from(cfg.address.address.0);
     let mut states = states::States::new(params.clone(), config.clone(), current.clone(), states::Weights::Heavy)?;
-    let upgrade = |code: &ever_block::Cell| messages::upgrade_code(code, Some(&data));
+    let upgrade = |code: &ever_block::Cell| crate::elector::messages::upgrade_code(code, Some(&data));
     let (to_current, to_candidate) = (upgrade(&current)?, upgrade(&candidate)?);
     let (on_current, on_candidate) = ((&to_current, &current.repr_hash()), (&to_candidate, &candidate.repr_hash()));
     let outcomes = cases::run(&mut states, on_current, on_candidate)?;

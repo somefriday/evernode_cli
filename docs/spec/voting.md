@@ -72,7 +72,7 @@ Code: `voting.handle_vote`, `voting.run_engine`.
 ## Review an elector upgrade
 
 Command: [`vote review-elector`](../vote/review-elector.md). Code: `voting.review_elector`,
-`voting.console_node`; in the engine, `vote/src/elector_check/`. The suite's rules are in
+`voting.console_node`; in the engine, `vote/src/elector_check/` and `vote/src/elector/`. The suite's rules are in
 [elector_testing_rules.md](../../vote/elector_testing_rules.md).
 
 **Requires**

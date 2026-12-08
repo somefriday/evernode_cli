@@ -1,10 +1,8 @@
 //! The elector's messages, in the reference's own formats, each built by one function.
 
 use anyhow::Result;
-use ed25519_dalek::Signer;
+use ed25519_dalek::{Signer, SigningKey};
 use ever_block::{BuilderData, Cell, Grams, IBitstring, Serializable, UInt256};
-
-use super::states::Validator;
 
 pub const NEW_STAKE: u32 = 0x4e73744b;
 pub const RECOVER_STAKE: u32 = 0x47657424;
@@ -20,7 +18,7 @@ const STAKE_TAG: u32 = 0x654c5074;
 /// The elector's new validator set, to the config contract.
 pub const NEW_VSET: u32 = 0x4e565354;
 
-/// A bid: `new_stake` signed by validator `v` for `wallet`.
+/// A bid: `new_stake` signed by a validator key for `wallet`.
 pub struct Bid {
     pub wallet: UInt256,
     pub stake_at: u32,
@@ -33,19 +31,19 @@ pub struct Bid {
 
 /// `new_stake`: op, query, public key, `stake_at`, `max_factor`, ADNL, and ^signature over
 /// `0x654c5074 stake_at max_factor wallet ADNL`.
-pub fn new_stake(v: &Validator, bid: &Bid) -> Result<Cell> {
+pub fn new_stake(key: &SigningKey, adnl: &UInt256, bid: &Bid) -> Result<Cell> {
     let mut signed = BuilderData::new();
     signed.append_u32(STAKE_TAG)?.append_u32(bid.stake_at)?.append_u32(bid.max_factor)?;
-    signed.append_raw(bid.wallet.as_slice(), 256)?.append_raw(v.adnl.as_slice(), 256)?;
-    let mut signature = v.key.sign(signed.data()).to_bytes();
+    signed.append_raw(bid.wallet.as_slice(), 256)?.append_raw(adnl.as_slice(), 256)?;
+    let mut signature = key.sign(signed.data()).to_bytes();
     if bid.forged {
         signature[0] ^= 1;
     }
     let mut cell = BuilderData::new();
     cell.append_raw(&[signature, signature].concat(), bid.signature_bits)?;
     let mut body = BuilderData::new();
-    body.append_u32(NEW_STAKE)?.append_u64(bid.query)?.append_raw(v.public.as_slice(), 256)?;
-    body.append_u32(bid.stake_at)?.append_u32(bid.max_factor)?.append_raw(v.adnl.as_slice(), 256)?;
+    body.append_u32(NEW_STAKE)?.append_u64(bid.query)?.append_raw(key.verifying_key().as_bytes(), 256)?;
+    body.append_u32(bid.stake_at)?.append_u32(bid.max_factor)?.append_raw(adnl.as_slice(), 256)?;
     body.checked_append_reference(cell.into_cell()?)?;
     body.into_cell()
 }
@@ -123,10 +121,10 @@ pub fn complaint_size(body: &Cell) -> Result<(usize, usize)> {
 }
 
 /// `vote`: op, query, signature, then the signed part `tag idx election_id chash`.
-pub fn vote(v: &Validator, tag: u32, idx: u16, election: u32, chash: &UInt256, forged: bool) -> Result<Cell> {
+pub fn vote(key: &SigningKey, tag: u32, idx: u16, election: u32, chash: &UInt256, forged: bool) -> Result<Cell> {
     let mut signed = BuilderData::new();
     signed.append_u32(tag)?.append_u16(idx)?.append_u32(election)?.append_raw(chash.as_slice(), 256)?;
-    let mut signature = v.key.sign(signed.data()).to_bytes();
+    let mut signature = key.sign(signed.data()).to_bytes();
     if forged {
         signature[5] ^= 2;
     }

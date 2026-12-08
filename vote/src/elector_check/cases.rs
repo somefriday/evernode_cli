@@ -5,11 +5,11 @@
 use anyhow::{Context, Result, ensure};
 use ever_block::{Cell, MsgAddressInt, UInt256};
 
-use super::messages::{self, Bid};
+use crate::elector::messages::{self, Bid};
 use super::rules::{self, Violation};
-use super::sandbox::{Arg, EVER, Input, Run, Sandbox, masterchain};
+use crate::elector::sandbox::{Arg, EVER, Input, Run, Sandbox, masterchain};
 use super::scenarios::{Record, Snapshot};
-use super::states::{self, Ctx, MAX_FACTOR, State, States, Validator, activate, complaint_against, complaint_fine, complaint_price, storage};
+use super::states::{self, Ctx, MAX_FACTOR, State, States, Validator, activate, complaint_against, complaint_fine, complaint_price};
 
 /// What a test bid that must be refused carries: above 1/4096 of any total the suite builds, so it is refused
 /// for the reason it tests and not for its size.
@@ -41,10 +41,10 @@ fn from_wallet(v: &Validator, value: u128, body: Cell) -> Result<Input> {
 /// Validator 0's bid of 300,000 tokens for the open election, from its wallet, changed by `change`.
 fn bid(ctx: &Ctx, sb: &Sandbox, change: impl FnOnce(&mut Bid)) -> Result<Input> {
     let v = &ctx.validators[0];
-    let stake_at = storage(sb)?.elect.as_ref().map_or(0, |e| e.elect_at);
+    let stake_at = sb.storage()?.elect.as_ref().map_or(0, |e| e.elect_at);
     let mut b = Bid { wallet: v.wallet.clone(), stake_at, max_factor: MAX_FACTOR, query: 1, signature_bits: 512, forged: false };
     change(&mut b);
-    from_wallet(v, TEST_BID, messages::new_stake(v, &b)?)
+    from_wallet(v, TEST_BID, messages::new_stake(&v.key, &v.adnl, &b)?)
 }
 
 /// A complaint against validator 5 at its price, from anyone.
@@ -55,7 +55,7 @@ fn complaint(ctx: &Ctx, sb: &Sandbox, body: Cell) -> Result<Input> {
 
 /// The suite's election and the complaint filed in it.
 pub(super) fn filed(sb: &Sandbox) -> Result<(u32, UInt256)> {
-    let storage = storage(sb)?;
+    let storage = sb.storage()?;
     let election = storage.election()?;
     Ok((election.id, election.complaints.first().context("no complaint filed")?.clone()))
 }
@@ -64,7 +64,7 @@ pub(super) fn filed(sb: &Sandbox) -> Result<(u32, UInt256)> {
 fn vote(ctx: &Ctx, sb: &Sandbox, voter: usize, tag: u32, idx: u16, forged: bool) -> Result<Input> {
     let (election, chash) = filed(sb)?;
     let v = &ctx.validators[voter];
-    from_wallet(v, EVER, messages::vote(v, tag, idx, election, &chash, forged)?)
+    from_wallet(v, EVER, messages::vote(&v.key, tag, idx, election, &chash, forged)?)
 }
 
 fn get(method: &'static str, args: Vec<Arg>) -> Input {
@@ -72,7 +72,7 @@ fn get(method: &'static str, args: Vec<Arg>) -> Input {
 }
 
 fn election_id(sb: &Sandbox) -> Result<i64> {
-    Ok(storage(sb)?.election()?.id as i64)
+    Ok(sb.storage()?.election()?.id as i64)
 }
 
 /// The cases, in the order of the report.
@@ -103,7 +103,7 @@ pub fn cases() -> Vec<Case> {
         // process_new_stake
         Case { name: "new_stake: no election open", state: Genesis, input: |ctx, sb| bid(ctx, sb, |_| {}) },
         Case { name: "new_stake: from the basechain", state: ElectionOpen, input: |ctx, sb| {
-            let Input::Message { body, value, .. } = bid(ctx, sb, |b| b.wallet = super::sandbox::account_id(&ctx.basechain))? else { unreachable!() };
+            let Input::Message { body, value, .. } = bid(ctx, sb, |b| b.wallet = crate::elector::sandbox::account_id(&ctx.basechain))? else { unreachable!() };
             Ok(message(&ctx.basechain, value, body))
         } },
         Case { name: "new_stake: a signature cell of 0 bits", state: ElectionOpen, input: |ctx, sb| bid(ctx, sb, |b| b.signature_bits = 0) },
@@ -153,22 +153,22 @@ pub fn cases() -> Vec<Case> {
         } },
         // config_set_confirmed
         Case { name: "config's answer: from anyone but the config contract", state: ElectionsFinished, input: |ctx, sb| {
-            Ok(message(&ctx.stranger, EVER, messages::query(messages::CONFIG_ACCEPTED, storage(sb)?.elect()?.elect_at as u64)?))
+            Ok(message(&ctx.stranger, EVER, messages::query(messages::CONFIG_ACCEPTED, sb.storage()?.elect()?.elect_at as u64)?))
         } },
         Case { name: "config's answer: no elections", state: Genesis, input: |_, sb| {
             Ok(message(&sb.config, EVER, messages::query(messages::CONFIG_ACCEPTED, 0)?))
         } },
         Case { name: "config's answer: another election's id", state: ElectionsFinished, input: |_, sb| {
-            Ok(message(&sb.config, EVER, messages::query(messages::CONFIG_ACCEPTED, storage(sb)?.elect()?.elect_at as u64 + 1)?))
+            Ok(message(&sb.config, EVER, messages::query(messages::CONFIG_ACCEPTED, sb.storage()?.elect()?.elect_at as u64 + 1)?))
         } },
         Case { name: "config's answer: the elections not finished", state: StakesIn, input: |_, sb| {
-            Ok(message(&sb.config, EVER, messages::query(messages::CONFIG_ACCEPTED, storage(sb)?.elect()?.elect_at as u64)?))
+            Ok(message(&sb.config, EVER, messages::query(messages::CONFIG_ACCEPTED, sb.storage()?.elect()?.elect_at as u64)?))
         } },
         Case { name: "config's answer: accepted", state: ElectionsFinished, input: |_, sb| {
-            Ok(message(&sb.config, EVER, messages::query(messages::CONFIG_ACCEPTED, storage(sb)?.elect()?.elect_at as u64)?))
+            Ok(message(&sb.config, EVER, messages::query(messages::CONFIG_ACCEPTED, sb.storage()?.elect()?.elect_at as u64)?))
         } },
         Case { name: "config's answer: rejected", state: ElectionsFinished, input: |_, sb| {
-            Ok(message(&sb.config, EVER, messages::query(messages::CONFIG_REJECTED, storage(sb)?.elect()?.elect_at as u64)?))
+            Ok(message(&sb.config, EVER, messages::query(messages::CONFIG_REJECTED, sb.storage()?.elect()?.elect_at as u64)?))
         } },
         // register_complaint, against the suite's election while the genesis set is current
         Case { name: "complaint: from the basechain", state: SetInstalled, input: |ctx, sb| {
@@ -176,15 +176,15 @@ pub fn cases() -> Vec<Case> {
             Ok(message(&ctx.basechain, value, body))
         } },
         Case { name: "complaint: nested 128 cells deep", state: SetInstalled, input: |ctx, sb| {
-            let election = storage(sb)?.election()?.id;
+            let election = sb.storage()?.election()?.id;
             complaint(ctx, sb, messages::complaint(election, &ctx.validators[5].public, messages::description(0xA, 128)?, complaint_fine(ctx, sb)?)?)
         } },
         Case { name: "complaint: the election not found", state: SetInstalled, input: |ctx, sb| {
-            let election = storage(sb)?.election()?.id + 1;
+            let election = sb.storage()?.election()?.id + 1;
             complaint(ctx, sb, messages::complaint(election, &ctx.validators[5].public, messages::description(0xA, 1)?, complaint_fine(ctx, sb)?)?)
         } },
         Case { name: "complaint: expired", state: SetInstalled, input: |ctx, sb| {
-            sb.now = storage(sb)?.election()?.unfreeze_at;
+            sb.now = sb.storage()?.election()?.unfreeze_at;
             complaint(ctx, sb, complaint_against(ctx, sb, 5, complaint_fine(ctx, sb)?)?)
         } },
         Case { name: "complaint: at its price", state: SetInstalled, input: |ctx, sb| complaint(ctx, sb, complaint_against(ctx, sb, 5, complaint_fine(ctx, sb)?)?) },
@@ -197,7 +197,7 @@ pub fn cases() -> Vec<Case> {
             Ok(message(&ctx.stranger, complaint_price(sb, &body)? + EVER, body))
         } },
         Case { name: "complaint: no such validator", state: SetInstalled, input: |ctx, sb| {
-            let election = storage(sb)?.election()?.id;
+            let election = sb.storage()?.election()?.id;
             complaint(ctx, sb, messages::complaint(election, &UInt256::from([0xcd; 32]), messages::description(0xA, 1)?, complaint_fine(ctx, sb)?)?)
         } },
         Case { name: "complaint: the fine above the stake", state: SetInstalled, input: |ctx, sb| {
@@ -212,12 +212,12 @@ pub fn cases() -> Vec<Case> {
         Case { name: "vote: a forged signature", state: ComplaintFiled, input: |ctx, sb| vote(ctx, sb, 1, messages::VOTE_TAG, 1, true) },
         Case { name: "vote: the election not found", state: ComplaintFiled, input: |ctx, sb| {
             let ((election, chash), v) = (filed(sb)?, &ctx.validators[1]);
-            from_wallet(v, EVER, messages::vote(v, messages::VOTE_TAG, 1, election + 1, &chash, false)?)
+            from_wallet(v, EVER, messages::vote(&v.key, messages::VOTE_TAG, 1, election + 1, &chash, false)?)
         } },
         Case { name: "vote: the complaint not found", state: ComplaintFiled, input: |ctx, sb| {
-            let election = storage(sb)?.election()?.id;
+            let election = sb.storage()?.election()?.id;
             let v = &ctx.validators[1];
-            from_wallet(v, EVER, messages::vote(v, messages::VOTE_TAG, 1, election, &UInt256::from([0x11; 32]), false)?)
+            from_wallet(v, EVER, messages::vote(&v.key, messages::VOTE_TAG, 1, election, &UInt256::from([0x11; 32]), false)?)
         } },
         Case { name: "vote: registered", state: ComplaintFiled, input: |ctx, sb| vote(ctx, sb, 1, messages::VOTE_TAG, 1, false) },
         Case { name: "vote: accepted, the target fined", state: ComplaintFiled, input: |ctx, sb| vote(ctx, sb, 0, messages::VOTE_TAG, 0, false) },

@@ -8,9 +8,9 @@ use anyhow::{Context, Result};
 use ever_block::{Cell, HashmapType, MsgAddressInt, SliceData, UInt256};
 
 use super::cases::filed;
-use super::messages;
+use crate::elector::messages;
 use super::rules::{self, Violation};
-use super::sandbox::{EVER, Input, Run, Sandbox, Trace, dict, masterchain};
+use crate::elector::sandbox::{EVER, Input, Run, Sandbox, Trace, dict, masterchain};
 use super::states::{self, Ctx, Driver, VALIDATORS, complaint_fine};
 
 /// The elector around one transaction.
@@ -154,7 +154,7 @@ impl<'a> Rec<'a> {
         let (election, complaint) = filed(&self.sb)?;
         let (idx, _, weight) = set.members.iter().find(|m| m.1 == v.public).cloned().with_context(|| format!("validator {validator} is not in the current set"))?;
         self.step(label);
-        let input = Input::Message { src: Box::new(masterchain(&v.wallet)?), value: EVER, body: messages::vote(v, messages::VOTE_TAG, idx, election, &complaint, false)?, bounced: false };
+        let input = Input::Message { src: Box::new(masterchain(&v.wallet)?), value: EVER, body: messages::vote(&v.key, messages::VOTE_TAG, idx, election, &complaint, false)?, bounced: false };
         Driver::run(self, &input)?;
         self.votes.push(Vote { record: self.records.len() - 1, validator, set: set.hash, weight, total: set.total, election, complaint });
         Ok(())

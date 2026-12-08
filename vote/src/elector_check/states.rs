@@ -5,11 +5,11 @@ use std::collections::HashMap;
 
 use anyhow::{Context, Result, bail, ensure};
 use ed25519_dalek::SigningKey;
-use ever_block::{BuilderData, Cell, ConfigParams, Deserializable, Grams, HashmapE, HashmapType, IBitstring, MsgAddressInt, Serializable, SliceData, UInt256};
+use ever_block::{BuilderData, Cell, ConfigParams, Grams, HashmapE, IBitstring, MsgAddressInt, Serializable, SliceData, UInt256};
 use sha2::{Digest, Sha256};
 
-use super::messages::{self, Bid};
-use super::sandbox::{EVER, Input, Run, Sandbox, dict, masterchain, store_dict};
+use crate::elector::messages::{self, Bid};
+use crate::elector::sandbox::{EVER, Input, Run, Sandbox, dict, masterchain, store_dict};
 
 pub const VALIDATORS: usize = 40;
 /// When the genesis validator set starts.
@@ -149,68 +149,6 @@ pub enum State {
     EditedActiveElectionMissing,
 }
 
-/// What the cases read from the elector's storage (TON's FunC layout).
-pub struct Storage {
-    pub elect: Option<Elect>,
-    pub past: Vec<Past>,
-    pub active_id: u32,
-}
-
-pub struct Elect {
-    pub elect_at: u32,
-    pub elect_close: u32,
-}
-
-pub struct Past {
-    pub id: u32,
-    pub unfreeze_at: u32,
-    pub complaints: Vec<UInt256>,
-}
-
-pub fn storage(sb: &Sandbox) -> Result<Storage> {
-    let mut s = SliceData::load_cell(sb.data()?)?;
-    let elect = match s.get_next_bit()? {
-        true => {
-            let mut e = SliceData::load_cell(s.checked_drain_reference()?)?;
-            Some(Elect { elect_at: e.get_next_u32()?, elect_close: e.get_next_u32()? })
-        }
-        false => None,
-    };
-    dict(256, &mut s)?;
-    let mut past = Vec::new();
-    dict(32, &mut s)?.iterate_slices(|mut key, mut value| {
-        let id = key.get_next_u32()?;
-        let unfreeze_at = value.get_next_u32()?;
-        value.get_next_u32()?;
-        value.get_next_hash()?;
-        dict(256, &mut value)?;
-        Grams::construct_from(&mut value)?;
-        Grams::construct_from(&mut value)?;
-        let mut complaints = Vec::new();
-        dict(256, &mut value)?.iterate_slices(|mut key, _| {
-            complaints.push(key.get_next_hash()?);
-            Ok(true)
-        })?;
-        past.push(Past { id, unfreeze_at, complaints });
-        Ok(true)
-    })?;
-    Grams::construct_from(&mut s)?;
-    let active_id = s.get_next_u32()?;
-    Ok(Storage { elect, past, active_id })
-}
-
-
-impl Storage {
-    pub fn elect(&self) -> Result<&Elect> {
-        self.elect.as_ref().context("no election open")
-    }
-
-    /// The past election the suite's elections made: the only one.
-    pub fn election(&self) -> Result<&Past> {
-        self.past.first().context("no past election")
-    }
-}
-
 /// The elector's storage as TON's elector starts: no election, no credits, no past elections, 0 tokens,
 /// no active set.
 fn genesis_data() -> Result<Cell> {
@@ -297,19 +235,19 @@ pub fn open_election(ctx: &Ctx, d: &mut impl Driver) -> Result<Vec<Run>> {
 
 /// The first `n` validators' bids, in one block 60 s on.
 pub fn bid(ctx: &Ctx, d: &mut impl Driver, n: usize) -> Result<Vec<Run>> {
-    let stake_at = storage(d.sandbox())?.elect()?.elect_at;
+    let stake_at = d.sandbox().storage()?.elect()?.elect_at;
     d.sandbox().now += BLOCK;
     let mut inputs = Vec::new();
     for v in &ctx.validators[..n] {
         let bid = Bid { wallet: v.wallet.clone(), stake_at, max_factor: MAX_FACTOR, query: 1000 + v.i as u64, signature_bits: 512, forged: false };
-        inputs.push(Input::Message { src: Box::new(masterchain(&v.wallet)?), value: v.stake + EVER, body: messages::new_stake(v, &bid)?, bounced: false });
+        inputs.push(Input::Message { src: Box::new(masterchain(&v.wallet)?), value: v.stake + EVER, body: messages::new_stake(&v.key, &v.adnl, &bid)?, bounced: false });
     }
     block(ctx, d, inputs)
 }
 
 /// The elections' end: the time moves to `elect_close`.
 pub fn close(d: &mut impl Driver) -> Result<()> {
-    let close = storage(d.sandbox())?.elect()?.elect_close;
+    let close = d.sandbox().storage()?.elect()?.elect_close;
     d.sandbox().now = close;
     Ok(())
 }
@@ -318,7 +256,7 @@ pub fn close(d: &mut impl Driver) -> Result<()> {
 /// rejected.
 pub fn answer_set(d: &mut impl Driver, accepted: bool) -> Result<Vec<Run>> {
     let set = new_set(d.sandbox())?;
-    let elect_at = storage(d.sandbox())?.elect()?.elect_at;
+    let elect_at = d.sandbox().storage()?.elect()?.elect_at;
     let op = if accepted { messages::CONFIG_ACCEPTED } else { messages::CONFIG_REJECTED };
     let answer = Input::Message { src: Box::new(d.sandbox().config.clone()), value: EVER, body: messages::query(op, elect_at as u64)?, bounced: false };
     let run = d.run(&answer)?;
@@ -345,7 +283,7 @@ pub fn retire(ctx: &Ctx, d: &mut impl Driver) -> Result<Vec<Run>> {
 
 /// The time moves to the suite's election's `unfreeze_at`.
 pub fn unfreeze_due(d: &mut impl Driver) -> Result<()> {
-    let at = storage(d.sandbox())?.election()?.unfreeze_at;
+    let at = d.sandbox().storage()?.election()?.unfreeze_at;
     d.sandbox().now = at;
     Ok(())
 }
@@ -412,7 +350,7 @@ impl States {
             ElectionOpen => {
                 let mut sb = self.get(GenesisRecorded)?;
                 must(open_election(&self.ctx, &mut Quiet(&mut sb))?)?;
-                storage(&sb)?.elect().context("the elector announced no election")?;
+                sb.storage()?.elect().context("the elector announced no election")?;
                 sb
             }
             StakesIn => self.bids(VALIDATORS)?,
@@ -436,21 +374,21 @@ impl States {
             SetKnown => {
                 let mut sb = self.get(SetInstalled)?;
                 must(block(&self.ctx, &mut Quiet(&mut sb), vec![])?)?;
-                ensure!(storage(&sb)?.elect.is_none(), "the elector did not see its set installed");
+                ensure!(sb.storage()?.elect.is_none(), "the elector did not see its set installed");
                 sb
             }
             // the set's start: the config contract moves param 36 to param 34
             SetActive => {
                 let mut sb = self.get(SetKnown)?;
                 must(start_set(&self.ctx, &mut Quiet(&mut sb))?)?;
-                ensure!(storage(&sb)?.active_id != 0, "the elector did not record its set as the active one");
+                ensure!(sb.storage()?.active_id != 0, "the elector did not record its set as the active one");
                 sb
             }
             // the config contract publishes a set the elector did not elect
             SetRetired => {
                 let mut sb = self.get(SetActive)?;
                 must(retire(&self.ctx, &mut Quiet(&mut sb))?)?;
-                ensure!(storage(&sb)?.active_id == 0, "the elector did not retire its set");
+                ensure!(sb.storage()?.active_id == 0, "the elector did not retire its set");
                 sb
             }
             UnfreezeDue => {
@@ -499,7 +437,7 @@ impl States {
             // edited: no message removes the active election from the past ones
             EditedActiveElectionMissing => {
                 let mut sb = self.get(SetActive)?;
-                let id = storage(&sb)?.active_id;
+                let id = sb.storage()?.active_id;
                 let mut s = SliceData::load_cell(sb.data()?)?;
                 let elect = dict(32, &mut s)?;
                 let credits = dict(256, &mut s)?;
@@ -547,7 +485,7 @@ pub fn activate(sb: &mut Sandbox) -> Result<()> {
 
 /// A complaint against validator `target` in the suite's election.
 pub fn complaint_against(ctx: &Ctx, sb: &Sandbox, target: usize, fine: u128) -> Result<Cell> {
-    let election = storage(sb)?.election()?.id;
+    let election = sb.storage()?.election()?.id;
     messages::complaint(election, &ctx.validators[target].public, messages::description(0xA, 1)?, fine)
 }
 
@@ -557,14 +495,7 @@ pub fn complaint_fine(ctx: &Ctx, sb: &Sandbox) -> Result<u128> {
     Ok(2 * complaint_price(sb, &complaint_against(ctx, sb, 5, 0)?)?)
 }
 
-/// What the elector's own `complaint_storage_price` asks for `body`, kept until the election unfreezes.
+/// What the elector's own `complaint_storage_price` asks for `body`, kept until the suite's election unfreezes.
 pub fn complaint_price(sb: &Sandbox, body: &Cell) -> Result<u128> {
-    use super::sandbox::Arg;
-    let unfreeze_at = storage(sb)?.election()?.unfreeze_at;
-    let (bits, refs) = messages::complaint_size(body)?;
-    let expire_in = unfreeze_at.saturating_sub(sb.now) as i64;
-    let mut sb = sb.clone();
-    let run = sb.run(&Input::Get { method: "complaint_storage_price", args: vec![Arg::Int(bits as i64), Arg::Int(refs as i64), Arg::Int(expire_in)] }, false)?;
-    let price = run.values.filter(|_| run.success).context("complaint_storage_price fails")?;
-    price.parse().with_context(|| format!("complaint_storage_price returns {price}"))
+    sb.complaint_price(body, sb.storage()?.election()?.unfreeze_at)
 }

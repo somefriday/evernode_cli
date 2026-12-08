@@ -197,6 +197,21 @@ impl Sandbox {
         self.account()?.get_data().context("the elector has no data")
     }
 
+    /// The elector's storage, read.
+    pub fn storage(&self) -> Result<super::storage::Storage> {
+        super::storage::read(&self.data()?)
+    }
+
+    /// What the elector's own `complaint_storage_price` asks for the complaint `body`, kept until `unfreeze_at`.
+    pub fn complaint_price(&self, body: &Cell, unfreeze_at: u32) -> Result<u128> {
+        let (bits, refs) = super::messages::complaint_size(body)?;
+        let expire_in = unfreeze_at.saturating_sub(self.now) as i64;
+        let mut sb = self.clone();
+        let run = sb.run(&Input::Get { method: "complaint_storage_price", args: vec![Arg::Int(bits as i64), Arg::Int(refs as i64), Arg::Int(expire_in)] }, false)?;
+        let price = run.values.filter(|_| run.success).context("complaint_storage_price fails")?;
+        price.parse().with_context(|| format!("complaint_storage_price returns {price}"))
+    }
+
     pub fn set_data(&mut self, data: Cell) -> Result<()> {
         let mut account = self.account()?;
         account.set_data(data);

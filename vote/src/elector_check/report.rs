@@ -8,7 +8,8 @@ use ever_block::{Cell, Deserializable, Grams, SliceData, UInt256};
 
 use super::cases::{Outcome, method};
 use super::rules::{RULES, Violation};
-use super::sandbox::{EVER, Run, Sent};
+use crate::elector::answers;
+use crate::elector::sandbox::{EVER, Run, Sent};
 use super::scenarios::ScenarioOutcome;
 
 /// Where the table and the case blocks start: under the lines' text.
@@ -68,37 +69,9 @@ fn fields_that_differ(a: &Cell, b: &Cell) -> Vec<&'static str> {
     }
 }
 
-/// An answer's op in words.
-fn answer_words(sent: &Sent) -> String {
-    if sent.bounced {
-        return "bounces it".into();
-    }
-    let Some(op) = sent.op else { return "sends a transfer".into() };
-    let reason = |words: &[&str]| sent.arg.and_then(|r| words.get(r as usize).copied()).map(|w| format!(": {w}")).unwrap_or_default();
-    match op {
-        0xee6f454c => format!(
-            "returns the stake{}",
-            reason(&["no election open, or not from the masterchain", "a wrong signature", "below 1/4096 of the total", "another election", "the key bid from another wallet", "below the minimum stake", "max_factor below 1"])
-        ),
-        0xf374484c => "confirms the stake".into(),
-        0xf96f7324 => "sends the credit".into(),
-        0xfffffffe => "refuses it".into(),
-        0xffffffff => "answers unknown or refused".into(),
-        0xce436f64 => "confirms the upgrade".into(),
-        0xf2676350 => "accepts the complaint".into(),
-        0xf2676351..=0xf2676359 => {
-            let words = ["", "not from the masterchain", "the election not found", "an invalid complaint", "expired", "not enough money", "no such validator", "the fine above the stake", "the fine not above the price", "already filed"];
-            format!("refuses the complaint: {}", words[(op - 0xf2676350) as usize])
-        }
-        0xd674523d => "ignores the vote: the complaint already decided".into(),
-        0xd674523e => "refuses the vote: the election not found".into(),
-        0xd674523f => "refuses the vote: the complaint not found".into(),
-        0xd6745240 => "answers voted already".into(),
-        0xd6745241 => "registers the vote".into(),
-        0xd6745242 => "registers the vote and accepts the complaint".into(),
-        0x4e565354 => "sends the set to the config contract".into(),
-        op => format!("sends op 0x{op:08x}"),
-    }
+/// A message the elector sent, in words.
+fn words(sent: &Sent) -> String {
+    answers::words(sent.op, sent.arg, sent.bounced)
 }
 
 fn tokens(nano: u128) -> String {
@@ -115,7 +88,7 @@ fn sent_words(run: &Run, values: bool) -> String {
     let words: Vec<String> = run
         .sent
         .iter()
-        .map(|s| if values { format!("{}, {} tokens", answer_words(s), tokens(s.value)) } else { answer_words(s) })
+        .map(|s| if values { format!("{}, {} tokens", words(s), tokens(s.value)) } else { words(s) })
         .collect();
     words.join("; ")
 }
@@ -289,11 +262,11 @@ const MANY: usize = 3;
 /// the first few that differ, by their place in the order sent.
 fn many_messages(current: &Run, new: &Run) -> Vec<String> {
     let (c, n) = (&current.sent, &new.sent);
-    let words = |s: &Sent| format!("{}, {} tokens", answer_words(s), tokens(s.value));
+    let in_words = |s: &Sent| format!("{}, {} tokens", words(s), tokens(s.value));
     let differ: Vec<usize> = (0..c.len().max(n.len())).filter(|i| c.get(*i) != n.get(*i)).collect();
     let mut lines = vec![format!("messages  current sends {}, new sends {}; {} differ", c.len(), n.len(), differ.len())];
     for i in differ.iter().take(MANY) {
-        let side = |sent: Option<&Sent>| sent.map(words).unwrap_or_else(|| "nothing".into());
+        let side = |sent: Option<&Sent>| sent.map(in_words).unwrap_or_else(|| "nothing".into());
         lines.push(format!("          message {}  current: {}    new: {}", i + 1, side(c.get(*i)), side(n.get(*i))));
     }
     if differ.len() > MANY {
@@ -406,7 +379,7 @@ pub fn thousands(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::elector_check::sandbox::Trace;
+    use crate::elector::sandbox::Trace;
 
     fn run(exit: i32, op: Option<u32>, data: u8) -> Run {
         let data = {
@@ -426,7 +399,7 @@ mod tests {
         assert_eq!(d.gas, 200);
         let answered = Outcome { name: "x: y", current: run(0, Some(0xf2676350), 1), new: run(0, Some(0xf2676355), 1), broken: (vec![], vec![]) };
         assert!(Diff::of(&answered).messages);
-        assert_eq!(answer_words(&answered.new.sent[0]), "refuses the complaint: not enough money");
+        assert_eq!(words(&answered.new.sent[0]), "refuses the complaint: not enough money");
     }
 
     #[test]

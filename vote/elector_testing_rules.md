@@ -3,7 +3,9 @@
 These rules cover the elector test suite that `evernode vote review-elector` runs: what a case and a scenario
 are, how their states and inputs are made, what is compared, which rules are checked, what is reported, and how
 the suite grows. Follow them when you add, change or remove a case, a scenario or a rule, so that anyone can
-rebuild the suite and get the same results. The code is in [src/elector_check/](src/elector_check/).
+rebuild the suite and get the same results. The code is in [src/elector_check/](src/elector_check/); what it
+shares about TON's elector (the sandbox, the messages, the storage reader, the answers in words) is in
+[src/elector/](src/elector/).
 
 The wording rules of [docs/rules.md](../docs/rules.md) apply: plain words, present tense, numbers with units.
 
@@ -130,7 +132,7 @@ The wording rules of [docs/rules.md](../docs/rules.md) apply: plain words, prese
   `300000 + (i × 7919 mod 700000)` tokens, plus 1 token for the confirmation, with `max_factor` 3.
 - **Test bids that must be refused** carry 300,000 tokens, above 1/4096 of any total the suite builds, so each is
   refused for the reason it tests and not for its size.
-- **Messages,** each built by one function in `messages.rs`, in the reference's own formats:
+- **Messages,** each built by one function in `elector/messages.rs`, in the reference's own formats:
 
   | Message                | Body                                                                                       |
   | ---------------------- | ------------------------------------------------------------------------------------------ |
@@ -220,8 +222,8 @@ sent, and, in a scenario, the suite's own record of the votes and the complaint 
     capabilities: the VM decodes it or it does not, whatever the instruction then does;
   - the line counts the listed instructions the cases and scenarios ran, by their cell and bit offset, and their
     kinds, and names the kinds today's elector does not run;
-  - an instruction's place is where the VM stood before it ran (`sandbox.rs`): ever-vm's own trace names the cell
-    the VM is in afterwards, which for a call or a jump is another cell;
+  - an instruction's place is where the VM stood before it ran (`elector/sandbox.rs`): ever-vm's own trace
+    names the cell the VM is in afterwards, which for a call or a jump is another cell;
   - the line is `FAIL` when ever-vm does not know an instruction, and names it and its place. In a case that is
     exit code 6, at the last instruction the VM tried;
   - the line is `FAIL` when the disassembler cannot read part of the code as instructions: what cannot be listed
