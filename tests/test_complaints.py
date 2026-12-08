@@ -110,6 +110,8 @@ class ComplaintGroupTests(unittest.TestCase):
         keys = state / "nodes" / "validator01" / "keys"
         keys.mkdir(parents=True)
         (keys / "validator01.addr").write_text(ADDRESS + "\n")
+        (state / "nodes" / "validator01" / "node_cfg").mkdir()
+        (state / "nodes" / "validator01" / "node_cfg" / "config.json").write_text("{}")
         store = MagicMock()
         store.node_directory.side_effect = lambda name: state / "nodes" / name
         store.load_node_config.return_value = make_node_configuration(
@@ -174,6 +176,66 @@ class ComplaintGroupTests(unittest.TestCase):
         self.assertIn("workchain 0, and the elector takes complaints only from the masterchain: pay with --pay-from FILE", out)
         store.acquire_operation_lock.assert_not_called()
         self.assertEqual(self.calls(), [])
+
+    def cast(self, *argv, euid=1000):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("evernode.complaints.os.geteuid", return_value=euid),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            try:
+                code = cli.main(["complaint", "vote", HASH, "--endpoint", "http://gql/graphql", *argv])
+            except SystemExit as exit:  # argparse's own refusals
+                code = exit.code
+        return code, out.getvalue() + err.getvalue()
+
+    def private(self, name, content):
+        path = self.tmp / name
+        path.write_text(json.dumps(content))
+        path.chmod(0o600)
+        return path
+
+    def test_a_vote_needs_keys_and_a_wallet_that_carries_it(self):
+        code, out = self.cast()
+        self.assertEqual(code, 1)
+        self.assertIn("complaint vote signs with validator keys: -n NAME or --all", out)
+        ring = self.private("ring.json", {"validator_key_ring": {}})
+        code, out = self.cast("--keyring", str(ring))
+        self.assertIn("The elector takes votes only as internal messages: name the wallet that carries them", out)
+        code, out = self.cast("-n", "validator01", "--all")
+        self.assertEqual(code, 2)
+        self.assertEqual(self.calls(), [])
+        relay = self.private("relay.json", {"name": "relay", "type": "multisig", "address": "0:" + "1" * 64, "secret": "00" * 32})
+        code, out = self.cast("--keyring", str(ring), "--relay", str(relay), "--yes")
+        self.assertEqual(code, 0, out)
+        [call] = self.calls()
+        self.assertEqual(call["argv"][3:], ["vote", HASH, "--yes"])
+        self.assertEqual(call["net"]["nodes"], [{"name": str(ring), "keyring": str(ring.absolute())}])
+        self.assertEqual(call["net"]["relay"], str(relay.absolute()))
+
+    def test_a_node_s_safe_carries_its_vote_from_any_workchain(self):
+        state, store = self.managed_node(validator_type="depool")
+        with (
+            patch("evernode.complaints.storage.NodeStateStore", return_value=store),
+            patch("evernode.storage.validate_private_path"),
+        ):
+            code, out = self.cast("-n", "validator01", euid=0)
+        self.assertEqual(code, 0, out)
+        store.acquire_operation_lock.assert_called_once_with("validator01")
+        [call] = self.calls()
+        argv = call["argv"]
+        self.assertEqual(argv[argv.index("--lock") + 1], str(state / "nodes" / "validator01" / "elections" / "evernode-election.lock"))
+        self.assertEqual(call["net"]["relay"]["address"], ADDRESS)
+        self.assertEqual([node["name"] for node in call["net"]["nodes"]], ["validator01"])
+        code, out = self.cast("-n", "validator01")
+        self.assertIn("Use sudo evernode complaint vote with -n or --all", out)
+
+    def test_the_engine_votes_after_the_answer_and_the_lock(self):
+        source = (Path(__file__).resolve().parents[1] / "vote/src/complaint/vote.rs").read_text()
+        source = source[: source.index("#[cfg(test)]")]
+        self.assertLess(source.index("crate::confirm(&question)"), source.index("hold_lock(path)?"))
+        self.assertLess(source.index("hold_lock(path)?"), source.index("carrier.transfer("))
 
     def test_the_engine_files_after_the_answer_and_the_lock(self):
         source = (Path(__file__).resolve().parents[1] / "vote/src/complaint/file.rs").read_text()

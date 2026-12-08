@@ -38,7 +38,7 @@ VOTE_COMMANDS = (
 # check-elector is review-elector's earlier name: it still runs, and the help does not list it.
 HIDDEN_VOTE_COMMANDS = ("tick", "check-elector")
 # The complaint commands: the engine's, which evernode runs with the endpoint.
-COMPLAINT_COMMANDS = ("list", "show", "count", "simulate", "file")
+COMPLAINT_COMMANDS = ("list", "show", "count", "simulate", "file", "vote")
 DEFAULT_STATE_DIR = "/var/lib/ever-validator"
 # vote commands reach the chain here unless --endpoint names another endpoint.
 DEFAULT_ENDPOINT = "https://mainnet.evercloud.dev/graphql"
@@ -617,7 +617,7 @@ def build_argument_parser():
     )
     q = groups.add_parser(
         "complaint",
-        help="Complaints against validators in the elector: list, show, count a validator's blocks, simulate, file",
+        help="Complaints against validators in the elector: list, show, count a validator's blocks, simulate, file, vote",
         description="Runs evernode-vote complaint. Reading needs no root and no node, only an "
         "endpoint. See evernode complaint COMMAND --help.",
     )
@@ -695,6 +695,35 @@ def build_complaint_option_parser(command):
             "its seed phrase is asked in the terminal",
         )
         p.add_argument("--yes", action="store_true", help="Pay without asking")
+    if command == "vote":
+        keys = p.add_mutually_exclusive_group()
+        keys.add_argument(
+            "-n", "--name", help="Vote with this managed node's key; its Safe carries the vote (root)"
+        )
+        keys.add_argument(
+            "--all", action="store_true", help="Vote with every managed node's key (root)"
+        )
+        p.add_argument(
+            "--keyring",
+            action="append",
+            default=[],
+            metavar="FILE",
+            help="A copy of a node's config.json with its validator_key_ring",
+        )
+        p.add_argument(
+            "--control",
+            action="append",
+            default=[],
+            metavar="FILE",
+            help="A node's console.json: the node signs over its control server",
+        )
+        p.add_argument(
+            "--relay",
+            metavar="FILE",
+            help="The wallet that carries the votes, any workchain; with no key in it, "
+            "its seed phrase is asked in the terminal",
+        )
+        p.add_argument("--yes", action="store_true", help="Vote without asking")
     return p
 
 

@@ -1,9 +1,9 @@
 # Complaints
 
 How evernode reads complaints against validators, counts a validator's blocks, plays a complaint
-on a copy of the elector and files one. The work is the vote engine's (`vote/src/complaint/`);
-evernode's `complaint` group passes it the endpoint and the paying wallet, and compiles an elector
-folder (`evernode/complaints.py`).
+on a copy of the elector, files one and votes for one. The work is the vote engine's
+(`vote/src/complaint/`); evernode's `complaint` group passes it the endpoint, the keys and the
+wallets, and compiles an elector folder (`evernode/complaints.py`).
 
 ## The elector's side
 
@@ -182,3 +182,45 @@ Command: [`complaint file`](../complaint/file.md). Code: `complaints.file_compla
   sends the value back, and nothing is filed.
 - A Safe that needs more confirmations: its transaction waits, and the complaint goes when the other
   custodians confirm it.
+
+## Vote for a complaint
+
+Command: [`complaint vote`](../complaint/vote.md). Code: `complaints.vote_complaint`; in the engine,
+`complaint::vote::vote`, `complaint::vote::sign` and `complaint::vote::try_votes`.
+
+**Requires**
+
+- Keys: the key rings of the `-n` or `--all` managed nodes, which needs root, `--keyring` copies,
+  or `--control` console files.
+- A relay: the `-n` node's Safe, in any workchain, or a `--relay` wallet file.
+- A complaint not accepted yet, whose evidence this tool reads and can recount, and an elector that
+  saves votes.
+
+**Logic**
+
+1. evernode gathers the keys as for config votes, and names the relay: the `--relay` wallet, else
+   the `-n` node's Safe, under the node's operation lock and with the election lock's path
+   (`--lock`). Without either it refuses.
+2. The engine prints the complaint as `show` does, with its recount. It refuses a complaint accepted
+   already, one it cannot recount, and an elector that does not save votes.
+3. The keys are each listed node's keys that param 34 holds (`campaign::held_keys`), one vote per
+   validator. A validator that voted in this set already is skipped.
+4. Each node signs the 42 bytes `0x56744350 idx election chash`, from its key ring or over its
+   control server. A vote's query id is the same at every try.
+5. A copy of the elector runs the votes from the relay's address. A vote it refuses stops the run with
+   nothing sent. It prints each answer, and whether the votes pass the complaint.
+6. Without a terminal, `--yes` needs a verdict from the voter's own count. Otherwise it asks, unless
+   `--yes`.
+7. After the answer it takes the election lock. The relay then sends each vote with 1.5 tokens, and
+   the engine follows each to the elector's transaction and prints the answer.
+
+**Result**
+
+- On chain: the votes in the complaint's status. Votes that pass it take the fine at once, credit
+  the filer's reward and add the rest to `grams`.
+
+**On failure**
+
+- A vote that fails on the chain leaves the others as they are. Running it again skips the
+  validators that voted.
+- A multisig relay that needs more confirmations: its transaction waits.

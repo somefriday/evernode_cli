@@ -34,9 +34,11 @@ def handle_complaint(args):
         parser.print_help()
         print()
         return voting.run_engine(engine, "complaint", [args.command, "--help"])
-    net = {"endpoint": voting.vote_endpoint(options, sends=args.command == "file"), "nodes": []}
+    net = {"endpoint": voting.vote_endpoint(options, sends=args.command in ("file", "vote")), "nodes": []}
     if args.command == "file":
         return file_complaint(args, options, rest, net, engine)
+    if args.command == "vote":
+        return vote_complaint(args, options, rest, net, engine)
     with contextlib.ExitStack() as cleanup:
         rest, _ = voting.compiled_elector_code(rest, cleanup)
         return voting.run_engine(engine, "complaint", [args.command, *rest], net)
@@ -72,3 +74,47 @@ def file_complaint(args, options, rest, net, engine):
         lock = elections.election_lock_path(store, options.name)
         storage.validate_private_path(lock.parent)
         return voting.run_engine(engine, "complaint", ["file", *rest, "--lock", str(lock)], dict(net, payer=safe))
+
+
+def vote_complaint(args, options, rest, net, engine):
+    """complaint vote: the keys of -n, --all, --keyring and --control, carried by the
+    -n node's Safe or the --relay wallet.
+
+    The elector takes a vote only as an internal message, so a wallet carries every
+    vote; it may be in any workchain. The node's Safe carries under the node's
+    operation lock, and the engine takes the election lock itself, after the answer.
+    """
+    store = None
+    if options.name or options.all:
+        if os.geteuid() != 0:
+            raise process.OperationError("Use sudo evernode complaint vote with -n or --all: managed node keys are root's")
+        store = storage.NodeStateStore(args.state_dir)
+        names = [options.name] if options.name else store.list_node_names()
+        net["nodes"] += voting.managed_key_rings(store, names, skip_missing=options.all)
+        voting.require_endpoint_network(store, net["endpoint"], [node["name"] for node in net["nodes"]])
+    for kind in ("keyring", "control"):
+        # A key ring holds the validator's secret keys, a console file the console's.
+        for path in getattr(options, kind):
+            voting.require_private_file(Path(path))
+        net["nodes"] += [{"name": path, kind: str(Path(path).absolute())} for path in getattr(options, kind)]
+    if not net["nodes"]:
+        raise process.OperationError(
+            "complaint vote signs with validator keys: -n NAME or --all for managed nodes, "
+            "--keyring FILE or --control FILE for others"
+        )
+    if options.yes:
+        rest = [*rest, "--yes"]
+    if options.relay:
+        net["relay"] = voting.wallet_payer(Path(options.relay))
+        return voting.run_engine(engine, "complaint", ["vote", *rest], net)
+    if not options.name:
+        raise process.OperationError(
+            "The elector takes votes only as internal messages: name the wallet that carries them, "
+            "-n NAME for that node's Safe or --relay FILE"
+        )
+    with store.acquire_operation_lock(options.name):
+        net["relay"] = voting.node_safe(store, store.load_node_config(options.name), masterchain=False)
+        lock = elections.election_lock_path(store, options.name)
+        storage.validate_private_path(lock.parent)
+        return voting.run_engine(engine, "complaint", ["vote", *rest, "--lock", str(lock)], net)
+

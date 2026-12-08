@@ -121,17 +121,29 @@ pub fn complaint_size(body: &Cell) -> Result<(usize, usize)> {
     Ok((bits, refs))
 }
 
-/// `vote`: op, query, signature, then the signed part `tag idx election_id chash`.
-pub fn vote(key: &SigningKey, tag: u32, idx: u16, election: u32, chash: &UInt256, forged: bool) -> Result<Cell> {
+/// What a validator signs to vote for complaint `chash`: `tag idx election_id chash`, 42 bytes. The elector
+/// checks the signature over these bytes (`check_data_signature`) with param 34's key at `idx`.
+pub fn vote_signed(tag: u32, idx: u16, election: u32, chash: &UInt256) -> Result<BuilderData> {
     let mut signed = BuilderData::new();
     signed.append_u32(tag)?.append_u16(idx)?.append_u32(election)?.append_raw(chash.as_slice(), 256)?;
+    Ok(signed)
+}
+
+/// `vote` with its signature: op, query, signature, then the signed part.
+pub fn vote_body(query: u64, signature: &[u8; 64], signed: &BuilderData) -> Result<Cell> {
+    let mut body = BuilderData::new();
+    body.append_u32(VOTE)?.append_u64(query)?.append_raw(signature, 512)?.append_builder(signed)?;
+    body.into_cell()
+}
+
+/// `vote`, signed with `key`; `forged` spoils the signature.
+pub fn vote(key: &SigningKey, tag: u32, idx: u16, election: u32, chash: &UInt256, forged: bool) -> Result<Cell> {
+    let signed = vote_signed(tag, idx, election, chash)?;
     let mut signature = key.sign(signed.data()).to_bytes();
     if forged {
         signature[5] ^= 2;
     }
-    let mut body = BuilderData::new();
-    body.append_u32(VOTE)?.append_u64(6)?.append_raw(&signature, 512)?.append_builder(&signed)?;
-    body.into_cell()
+    vote_body(6, &signature, &signed)
 }
 
 #[cfg(test)]

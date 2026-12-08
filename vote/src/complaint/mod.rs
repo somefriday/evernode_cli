@@ -10,6 +10,7 @@ mod count;
 mod file;
 mod rule;
 mod simulate;
+mod vote;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::Subcommand;
@@ -75,6 +76,21 @@ pub enum Cmd {
         #[arg(long, value_name = "FILE")]
         lock: Option<std::path::PathBuf>,
     },
+    /// Vote for a complaint with the validator keys given, carried by a relay wallet: after this voter's own
+    /// count of its evidence, and a question
+    Vote {
+        /// the complaint's hash, or its first 8 hex digits or more
+        hash: String,
+        /// vote without asking; without a terminal, only when this voter's own count gives a verdict
+        #[arg(long)]
+        yes: bool,
+        /// show everything and send nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// lock this file (flock) after the answer and before voting, and send nothing if it is held
+        #[arg(long, value_name = "FILE")]
+        lock: Option<std::path::PathBuf>,
+    },
     /// Play a complaint to its end on a copy of the elector, with stand-in keys voting: nothing is sent
     Simulate {
         /// a filed complaint's hash, or its first 8 hex digits or more
@@ -112,6 +128,7 @@ pub fn run(net: &Net, cmd: Cmd) -> Result<()> {
         Cmd::File { validator, from, to, fine, fine_share, dry_run, yes, lock } => {
             return file::file(net, file::Filing { validator, from, to, fine, fine_share, yes, dry_run, lock });
         }
+        Cmd::Vote { hash, yes, dry_run, lock } => return vote::vote(net, vote::Voting { hash, yes, dry_run, lock }),
         Cmd::Simulate { complaint, validator, election, fine, fine_share, elector_code } => {
             let view = View::read(net)?;
             let code = elector_code.map(|boc| crate::proposal::load_boc(&boc).and_then(|c| crate::proposal::to_ever(&c))).transpose()?;
@@ -263,13 +280,18 @@ impl Votes {
 
 fn show(view: &View, chain: &Graphql, hash: &str, warning: Option<String>) -> Result<Vec<String>> {
     let (election, c) = view.find(hash)?;
+    Ok(describe(view, chain, election, c, warning).0)
+}
+
+/// A complaint in full, with its evidence recounted: the lines, and the recount, or why there is none.
+fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warning: Option<String>) -> (Vec<String>, Result<Count>) {
     let mut lines = vec![format!("Complaint {}", c.hash.to_hex_string())];
     let mut row = |label: &str, text: String| lines.push(format!("  {label:<12} {text}"));
     row("election", format!("{}{}, {}", election.id, active(view, election), payout(view, election)));
     row("against", format!("validator {}", c.accused.to_hex_string()));
     let Some(frozen) = election.frozen.get(&c.accused) else {
         row("stake", "the elector holds no stake of this validator in this election any more".into());
-        return Ok(lines);
+        return (lines, Err(anyhow::anyhow!("the elector holds no stake of this validator in this election any more")));
     };
     row("stake", format!("{} tokens frozen, paid back to -1:{}", tokens(frozen.stake), frozen.addr.to_hex_string()));
     let fine = c.fine_on(frozen.stake);
@@ -281,20 +303,24 @@ fn show(view: &View, chain: &Graphql, hash: &str, warning: Option<String>) -> Re
     row("reward", format!("{} tokens, credited to the filer -1:{}", tokens(reward), c.reward_addr.to_hex_string()));
     row("the rest", format!("{} tokens, which the elector keeps for later bonuses", tokens(fine - reward)));
     row("filed", format!("{}; it cost {} tokens, kept whatever the outcome", utc(c.created_at), tokens(c.paid)));
-    match Evidence::read(&c.description) {
-        None => row(
-            "evidence",
-            format!(
-                "{} bits in {} cell(s), hash {}, in a layout this tool does not read: it cannot recount it",
-                c.description.bit_length(),
-                cells(&c.description),
-                short(&c.description.repr_hash())
-            ),
-        ),
+    let recounted = match Evidence::read(&c.description) {
+        None => {
+            row(
+                "evidence",
+                format!(
+                    "{} bits in {} cell(s), hash {}, in a layout this tool does not read: it cannot recount it",
+                    c.description.bit_length(),
+                    cells(&c.description),
+                    short(&c.description.repr_hash())
+                ),
+            );
+            Err(anyhow::anyhow!("its evidence is in a layout this tool does not read"))
+        }
         Some(claimed) => {
             row("evidence", format!("its blocks {}", claimed.interval()));
             row("claimed", claimed.numbers());
-            match recount(view, chain, election, c, &claimed) {
+            let recounted = recount(view, chain, election, c, &claimed);
+            match &recounted {
                 Ok(count) => {
                     let same = count.evidence == claimed;
                     row("recounted", if same { "the same".into() } else { format!("{}: not what the complaint claims", count.evidence.numbers()) });
@@ -305,8 +331,9 @@ fn show(view: &View, chain: &Graphql, hash: &str, warning: Option<String>) -> Re
                 }
                 Err(e) => row("recounted", format!("cannot: {e:#}")),
             }
+            recounted
         }
-    }
+    };
     let votes = Votes::of(c, &view.current);
     row("votes", votes.words(&view.current));
     if let Some(warning) = warning {
@@ -323,7 +350,7 @@ fn show(view: &View, chain: &Graphql, hash: &str, warning: Option<String>) -> Re
     if !others.is_empty() {
         row("also", format!("{} other complaint(s) against this validator in this election: {}", others.len(), others.iter().map(|o| short(&o.hash)).collect::<Vec<_>>().join(", ")));
     }
-    Ok(lines)
+    (lines, recounted)
 }
 
 /// The evidence's interval recounted with the endpoint, in the round of the election's set.

@@ -43,7 +43,7 @@ from .compilers import func
 
 ENGINE = "evernode-vote"
 # The engine release this module speaks to; vote/Cargo.toml has the same version.
-ENGINE_VERSION = "0.2.22"
+ENGINE_VERSION = "0.2.23"
 # Set on every engine run: the engine's help then leaves out --net, --lock, --from and
 # --secret, which evernode sets itself or refuses (REFUSED_OPTIONS).
 ENGINE_WRAPPED = "EVERNODE_VOTE_WRAPPED"
@@ -544,10 +544,17 @@ def require_masterchain_safe(config, takes="the config contract takes payment"):
         )
 
 
-def node_safe(store, config):
-    """The node's Safe for the engine: its address and every custodian's key file."""
+def node_safe(store, config, masterchain=True):
+    """The node's Safe for the engine: its address and every custodian's key file.
+
+    It pays the config contract or files a complaint only from the masterchain; it
+    carries complaint votes from any workchain.
+    """
     name = config["name"]
-    require_masterchain_safe(config)
+    if masterchain:
+        require_masterchain_safe(config)
+    else:
+        configuration.require_role(config)
     keys = store.node_directory(name) / "keys"
     address_file = keys / f"{name}.addr"
     storage.validate_private_path(address_file)
