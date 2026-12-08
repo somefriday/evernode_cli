@@ -10,7 +10,7 @@ evernode complaint show HASH
 
 ## What it does
 
-Reads the elector's storage through the GraphQL endpoint and prints one complaint: its reason, the accused validator by the address it stakes from, its election and frozen stake, the fine, who gets what if it passes, when it was filed and what that cost, and its votes. Counts its evidence again through the endpoint. Changes nothing.
+Reads the elector's storage through the GraphQL endpoint and prints one complaint: its reason (missed blocks or outdated node), the accused validator by the address it stakes from, its election and frozen stake, the fine, who gets what if it passes, when it was filed and what that cost, and its votes. Counts its evidence again through the endpoint. Changes nothing.
 
 ## Flags
 

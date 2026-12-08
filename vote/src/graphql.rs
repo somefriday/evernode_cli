@@ -284,6 +284,9 @@ pub struct Counted {
 }
 
 const MASTERCHAIN: &str = r#"workchain: -1, shard: "8000000000000000""#;
+/// A key's blocks, and the lowest and the highest node version among them.
+pub type KeyVersions = (u64, Option<u32>, Option<u32>);
+
 /// The most a page of a list query returns.
 const PAGE: usize = 50;
 
@@ -413,6 +416,36 @@ impl Graphql {
                 return Ok(bids);
             }
         }
+    }
+
+    /// Each of `keys`' blocks made from `from` to before `to`, on every chain: how many, and the lowest and the
+    /// highest version of the node that made them (`gen_software_version`); no versions without blocks. One
+    /// query.
+    pub fn versions(&self, from: u32, to: u32, keys: &[HashBytes]) -> Result<Vec<KeyVersions>> {
+        let fields: Vec<String> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, key)| {
+                format!(
+                    "v{i}: aggregateBlocks(filter: {{created_by: {{eq: \"{key}\"}}, gen_utime: {{ge: {from}, lt: {to}}}}}, \
+                     fields: [{{fn: COUNT}}, {{field: \"gen_software_version\", fn: MIN}}, {{field: \"gen_software_version\", fn: MAX}}])"
+                )
+            })
+            .collect();
+        let data = self.query(&format!("{{ {} }}", fields.join(" ")), serde_json::json!({}))?;
+        let version = |v: &serde_json::Value| -> Result<Option<u32>> {
+            match v.as_str() {
+                Some(s) if !s.is_empty() => Ok(Some(s.parse()?)),
+                _ => Ok(None),
+            }
+        };
+        (0..keys.len())
+            .map(|i| {
+                let v = data.pointer(&format!("/v{i}")).and_then(|v| v.as_array()).with_context(|| format!("GraphQL: no versions v{i}"))?;
+                let count = v.first().and_then(|c| c.as_str()).context("GraphQL: no count of blocks")?.parse()?;
+                Ok((count, version(&v[1])?, version(&v[2])?))
+            })
+            .collect()
     }
 
     /// The fees the masterchain handed `elector` from `from` to before `to`: the transfers from the zero

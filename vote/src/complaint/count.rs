@@ -157,12 +157,17 @@ impl Interval {
     /// The count starts and ends on the blocks the flags name: not so where one shares its second with a
     /// neighbour, since an interval is counted in whole seconds.
     pub fn check(&self, evidence: &Evidence) -> Result<()> {
+        self.check_pins(&evidence.first, &evidence.last)
+    }
+
+    /// [`Interval::check`], given the interval's first and last masterchain blocks.
+    pub fn check_pins(&self, found_first: &Pin, found_last: &Pin) -> Result<()> {
         let shares = |n: u32| format!("masterchain block {n} was made in the same second as its neighbour, and an interval is counted in whole seconds: name another block, or a time");
         if let Some(first) = self.blocks.0 {
-            ensure!(evidence.first.seqno == first, shares(first));
+            ensure!(found_first.seqno == first, shares(first));
         }
         if let Some(last) = self.blocks.1 {
-            ensure!(evidence.last.seqno == last, shares(last));
+            ensure!(found_last.seqno == last, shares(last));
         }
         Ok(())
     }
@@ -183,6 +188,18 @@ impl Round {
     }
 }
 
+/// The first and the last masterchain block made from `from` to before `to`.
+pub fn pins(chain: &Graphql, from: u32, to: u32) -> Result<(Pin, Pin)> {
+    let (first, next, _) = chain.masterchain_at(from, to)?;
+    ensure!(next > first, "no masterchain block was made from {} to {}", utc(from), utc(to));
+    let ends = chain.masterchain_blocks(&[first, next - 1])?;
+    let pin = |seqno: u32, block: &Option<Block>| -> Result<Pin> {
+        let block = block.as_ref().with_context(|| format!("the endpoint lacks masterchain block {seqno}"))?;
+        Ok(Pin { seqno, hash: UInt256::from(block.hash.0) })
+    };
+    Ok((pin(first, &ends[0])?, pin(next - 1, &ends[1])?))
+}
+
 /// One round's part of a range: the round, and the count of each key counted in it, with the key's position in
 /// the set; none where no key counted was in the set.
 pub struct Part<'a> {
@@ -195,7 +212,7 @@ pub struct Part<'a> {
 /// The reward the keys at `at` in `round`'s set earned from `fees` the elector took while it validated: the
 /// elector adds the fees to the set's bonuses and pays them out by stake, and a weight is in proportion to
 /// its stake.
-fn reward(round: &Round, at: impl IntoIterator<Item = usize>, fees: u128) -> u128 {
+pub(super) fn reward(round: &Round, at: impl IntoIterator<Item = usize>, fees: u128) -> u128 {
     let weight: u128 = at.into_iter().map(|i| round.set.list[i].weight as u128).sum();
     fees * weight / (round.set.total_weight as u128).max(1)
 }
@@ -211,13 +228,7 @@ pub fn count_range<'a>(
     from: u32,
     to: u32,
 ) -> Result<(Vec<Part<'a>>, Count, u128)> {
-    let (first, next, _) = chain.masterchain_at(from, to)?;
-    ensure!(next > first, "no masterchain block was made from {} to {}", utc(from), utc(to));
-    let ends = chain.masterchain_blocks(&[first, next - 1])?;
-    let pin = |seqno: u32, block: &Option<Block>| -> Result<Pin> {
-        let block = block.as_ref().with_context(|| format!("the endpoint lacks masterchain block {seqno}"))?;
-        Ok(Pin { seqno, hash: UInt256::from(block.hash.0) })
-    };
+    let (first, last) = pins(chain, from, to)?;
     let mut parts = Vec::new();
     // made, all blocks, expected
     let (mut mc, mut shard) = ((0u32, 0u32, 0.0f64), (0u32, 0u32, 0.0f64));
@@ -253,8 +264,8 @@ pub fn count_range<'a>(
     let evidence = Evidence {
         from,
         to,
-        first: pin(first, &ends[0])?,
-        last: pin(next - 1, &ends[1])?,
+        first,
+        last,
         mc_made: mc.0,
         mc_total: mc.1,
         shard_made: shard.0,

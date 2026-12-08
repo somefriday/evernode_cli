@@ -40,6 +40,7 @@ defined in [state.md](state.md).
 | pending transaction   | A transfer a Safe holds until enough custodians have signed it.                          |
 | phase                 | How far a node's containers have come: `preparing`, `prepared`, `console-ready`, `removed`. |
 | proxy                 | One of a DePool's two helper contracts in the masterchain. The DePool bids through one of them, by turns. |
+| reason                | What a complaint holds against a validator: `missed-blocks` (too few blocks) or `outdated-node` (blocks made by an older node version than one named). |
 | registry lock         | The lock for short checks across all nodes.                                              |
 | relay                 | A wallet that carries votes as internal messages: the config contract's from the masterchain, the elector's from any workchain. |
 | role                  | A node's validator type and wallet profile, set by `node setup`.                         |

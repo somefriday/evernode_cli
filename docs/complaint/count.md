@@ -15,13 +15,15 @@ Counts, through the GraphQL endpoint, the blocks the validator made from `--from
 
 ## Flags
 
-| Flag          | Value          | Default          | Meaning                                                                                                                                                          |
-| ------------- | -------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--validator` | ADDRESS or KEY | every validator  | The address the validator stakes from, a DePool's or one of its proxies', or its start as the table shows it; or its public key or the key's first 8 hex digits. |
-| `--from`      | WHEN           | required         | The interval's start: a UTC date or time, or a masterchain block.                                                                                                |
-| `--to`        | WHEN           | required         | The interval's end: a date or time before which blocks count, or the last masterchain block.                                                                     |
-| `--endpoint`  | URL            | mainnet's public | GraphQL endpoint of the network.                                                                                                                                 |
-| `--yes`       |                |                  | Count an interval of more than two rounds without asking.                                                                                                        |
+| Flag          | Value                          | Default          | Meaning                                                                                                                                                          |
+| ------------- | ------------------------------ | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--validator` | ADDRESS or KEY                 | every validator  | The address the validator stakes from, a DePool's or one of its proxies', or its start as the table shows it; or its public key or the key's first 8 hex digits. |
+| `--from`      | WHEN                           | required         | The interval's start: a UTC date or time, or a masterchain block.                                                                                                |
+| `--to`        | WHEN                           | required         | The interval's end: a date or time before which blocks count, or the last masterchain block.                                                                     |
+| `--reason`    | missed-blocks or outdated-node | missed-blocks    | What to count.                                                                                                                                                   |
+| `--version`   | N                              |                  | outdated-node: the node version the validators should have run; ever-node 0.60 writes 60.                                                                        |
+| `--endpoint`  | URL                            | mainnet's public | GraphQL endpoint of the network.                                                                                                                                 |
+| `--yes`       |                                |                  | Count an interval of more than two rounds without asking.                                                                                                        |
 
 ## Behaviour
 
@@ -31,6 +33,7 @@ Counts, through the GraphQL endpoint, the blocks the validator made from `--from
 - The interval may be of any length the endpoint holds. One of more than two rounds says how many reads it takes and asks; without a terminal it needs `--yes`. It must end a minute or more before the endpoint's newest block.
 - A validator's key changes every election. The count follows the address it stakes from, as each election's bids name it: a key stands for its owner's keys, and a DePool's two proxies count as the DePool. A key no bid names is counted alone.
 - Over more than one round it prints a line per round, then the sums: blocks made, the share, and the share missed.
+- With `--reason outdated-node` it counts the rounds in which the validator's blocks carried an older node version than `--version`: ever-node writes its protocol version into each block it makes. A round without blocks is counted apart. Each round's line, and the table's head, give the part of the set's weight on that version or newer. There is no estimate for this reason.
 - The reward is what the validator's pool earned in the interval, whatever its type and before any split with its stakers: the elector adds every masterchain block's fees to the validating set's bonuses and pays them out by stake, so the pool's part is its part of the set's weight. It is paid when the stake comes back. The reserve's eighth that a new set also gets is left out; on mainnet it is about zero.
 - The table has a row per address elected in the interval, worst first by the part of its share made: the rounds it was in the set, then blocks made, missed and the percent of its share on each chain, the reward, and the estimate. An address is shown by its workchain and first 8 hex digits, which `--validator` takes; `*` marks one that held several keys in one set, counted together.
 - Each validator of the masterchain has an equal share of its blocks. The share of the shardchains' blocks is the chance of sitting in a shard's group, which grows with weight; the groups change during the round, so these counts spread more.

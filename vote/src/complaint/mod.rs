@@ -14,6 +14,7 @@ mod history;
 mod fixtures;
 mod rule;
 mod simulate;
+mod version;
 mod vote;
 
 use std::io::IsTerminal;
@@ -33,6 +34,15 @@ use crate::timeline::{span, utc};
 use count::{Count, Evidence, Interval, Round, When};
 use rule::Estimate;
 use simulate::{Outcome, Plan};
+
+/// What a complaint holds against a validator.
+#[derive(Clone, Copy, Debug, PartialEq, clap::ValueEnum)]
+pub enum Reason {
+    /// it made fewer blocks than its share
+    MissedBlocks,
+    /// its blocks carried an older node version than the one named
+    OutdatedNode,
+}
 
 #[derive(Subcommand)]
 pub enum Cmd {
@@ -59,6 +69,12 @@ pub enum Cmd {
         /// the interval's end: a UTC date or time, before which blocks count, or the last masterchain block counted
         #[arg(long)]
         to: String,
+        /// what to count: missed-blocks, or outdated-node with --version
+        #[arg(long, value_enum, default_value_t = Reason::MissedBlocks)]
+        reason: Reason,
+        /// outdated-node: the node version the validators should have run; ever-node 0.60 writes 60
+        #[arg(long)]
+        version: Option<u32>,
         /// count an interval of more than two rounds without asking
         #[arg(long)]
         yes: bool,
@@ -76,6 +92,12 @@ pub enum Cmd {
         /// the interval's end: a UTC date or time, before which blocks count, or the last masterchain block counted
         #[arg(long)]
         to: String,
+        /// what to count: missed-blocks, or outdated-node with --version
+        #[arg(long, value_enum, default_value_t = Reason::MissedBlocks)]
+        reason: Reason,
+        /// outdated-node: the node version the validators should have run; ever-node 0.60 writes 60
+        #[arg(long)]
+        version: Option<u32>,
         /// the fine in tokens
         #[arg(long, value_name = "TOKENS")]
         fine: Option<String>,
@@ -153,9 +175,9 @@ pub fn run(net: &Net, cmd: Cmd) -> Result<()> {
             let view = View::read(net)?;
             show(&view, net.chain()?, &hash, yes, saving(&view))
         }
-        Cmd::Count { validator, from, to, yes } => count_blocks(net, validator.as_deref(), &from, &to, yes),
-        Cmd::File { validator, from, to, fine, fine_share, dry_run, yes, lock } => {
-            return file::file(net, file::Filing { validator, from, to, fine, fine_share, yes, dry_run, lock });
+        Cmd::Count { validator, from, to, reason, version, yes } => count_blocks(net, validator.as_deref(), &from, &to, reason, version, yes),
+        Cmd::File { validator, from, to, reason, version, fine, fine_share, dry_run, yes, lock } => {
+            return file::file(net, file::Filing { validator, from, to, reason, version, fine, fine_share, yes, dry_run, lock });
         }
         Cmd::Vote { hash, yes, dry_run, lock } => return vote::vote(net, vote::Voting { hash, yes, dry_run, lock }),
         Cmd::Collect { yes, dry_run, lock } => return collect::collect(net, collect::Collecting { yes, dry_run, lock }),
@@ -317,15 +339,16 @@ impl Votes {
 fn show(view: &View, chain: &Graphql, hash: &str, yes: bool, warning: Option<String>) -> Result<Vec<String>> {
     let (election, c) = view.find(hash)?;
     ask_recount(view, c, yes)?;
-    Ok(describe(view, chain, election, c, warning).0)
+    Ok(describe(view, chain, election, c, warning))
 }
 
 /// A complaint in full, with its evidence recounted: the lines, and the recount, or why there is none.
-fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warning: Option<String>) -> (Vec<String>, Result<Count>) {
+fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warning: Option<String>) -> Vec<String> {
     let mut lines = vec![format!("Complaint {}", c.hash.to_hex_string())];
     let mut row = |label: &str, text: String| lines.push(format!("  {label:<12} {text}"));
     let claimed = Evidence::read(&c.description);
-    row("reason", if claimed.is_some() { "missed blocks".into() } else { "in a layout this tool does not read".into() });
+    let versions = version::Versions::read(&c.description);
+    row("reason", reason_of(c).into());
     // the stakers of every complaint's accused, a DePool's proxy shown as the DePool
     let stakers: Vec<StdAddr> = view.storage.past.iter().flat_map(|e| e.complaints.iter().filter_map(|o| e.frozen.get(&o.accused).map(staker))).collect();
     let depools = history::depools(chain, &view.cfg, &stakers).unwrap_or_default();
@@ -334,7 +357,7 @@ fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warnin
         row("validator", format!("key {}", c.accused.to_hex_string()));
         row("election", format!("{}{}, {}", election.id, active(view, election), payout(view, election)));
         row("stake", "the elector holds no stake of this validator in this election any more".into());
-        return (lines, Err(anyhow::anyhow!("the elector holds no stake of this validator in this election any more")));
+        return lines;
     };
     let owner = owner_of(election, c).expect("its stake is frozen");
     row("validator", format!("{owner}, key {}", c.accused.to_hex_string()));
@@ -349,8 +372,19 @@ fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warnin
     row("reward", format!("{} tokens, credited to the filer -1:{}", tokens(reward), c.reward_addr.to_hex_string()));
     row("the rest", format!("{} tokens, which the elector keeps for later bonuses", tokens(fine - reward)));
     row("filed", format!("{}; it cost {} tokens, kept whatever the outcome", utc(c.created_at), tokens(c.paid)));
-    let recounted = match claimed {
-        None => {
+    match (claimed, versions) {
+        (None, Some(claimed)) => {
+            row("evidence", format!("its blocks {}, against version {}", claimed.interval(), claimed.version));
+            row("claimed", claimed.numbers());
+            match recount_versions(view, chain, c, &claimed, &owner) {
+                Ok((found, reward)) => {
+                    row("recounted", if found == claimed { "the same".into() } else { format!("{}: not what the complaint claims", found.numbers()) });
+                    row("earned", format!("{} tokens, its pool's part of the fees the elector took then", count::tokens_tenth(reward)));
+                }
+                Err(e) => row("recounted", format!("cannot: {e:#}")),
+            }
+        }
+        (None, None) => {
             row(
                 "evidence",
                 format!(
@@ -360,9 +394,8 @@ fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warnin
                     short(&c.description.repr_hash())
                 ),
             );
-            Err(anyhow::anyhow!("its evidence is in a layout this tool does not read"))
         }
-        Some(claimed) => {
+        (Some(claimed), _) => {
             row("evidence", format!("its blocks {}", claimed.interval()));
             row("claimed", claimed.numbers());
             let recounted = recount(view, chain, c, &claimed, &owner);
@@ -378,9 +411,8 @@ fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warnin
                 }
                 Err(e) => row("recounted", format!("cannot: {e:#}")),
             }
-            recounted.map(|(count, _)| count)
         }
-    };
+    }
     let votes = Votes::of(c, &view.current);
     row("votes", votes.words(&view.current));
     if let Some(warning) = warning {
@@ -404,22 +436,34 @@ fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warnin
     if !others.is_empty() {
         row("also", format!("{} other complaint(s) against this validator: {}", others.len(), others.join(", ")));
     }
-    (lines, recounted)
+    lines
+}
+
+/// A complaint's reason, by its evidence's layout.
+fn reason_of(c: &Complaint) -> &'static str {
+    if Evidence::read(&c.description).is_some() {
+        "missed blocks"
+    } else if version::Versions::read(&c.description).is_some() {
+        "outdated node"
+    } else {
+        "in a layout this tool does not read"
+    }
 }
 
 /// A complaint in short, as a voter sees it before the question: what it claims and against whom, the fine,
 /// and its votes. The evidence is checked with `complaint show`.
 fn summary(view: &View, chain: &Graphql, election: &Past, c: &Complaint) -> Vec<String> {
-    let claimed = Evidence::read(&c.description);
-    let reason = if claimed.is_some() { "missed blocks" } else { "in a layout this tool does not read" };
+    let reason = reason_of(c);
     let mut lines = Vec::new();
     match election.frozen.get(&c.accused) {
         Some(frozen) => {
             let staker = staker(frozen);
             let owner = history::depools(chain, &view.cfg, std::slice::from_ref(&staker)).ok().and_then(|d| d.get(&staker).cloned()).unwrap_or(staker);
             lines.push(format!("Complaint {}: {reason}, against {owner}, key {}.", c.hash.to_hex_string(), c.accused.to_hex_string()));
-            if let Some(claimed) = &claimed {
+            if let Some(claimed) = Evidence::read(&c.description) {
                 lines.push(format!("Its evidence: the blocks {}.", claimed.interval()));
+            } else if let Some(claimed) = version::Versions::read(&c.description) {
+                lines.push(format!("Its evidence: the blocks {}, against version {}.", claimed.interval(), claimed.version));
             }
             let fine = c.fine_on(frozen.stake);
             lines.push(format!("The fine: {} tokens of its stake of {} tokens, in election {}.", tokens(fine), tokens(frozen.stake), election.id));
@@ -459,15 +503,32 @@ fn recount(view: &View, chain: &Graphql, c: &Complaint, claimed: &Evidence, owne
 
 /// A recount of more than two rounds takes many reads of the endpoint: say so and ask first, unless `yes`.
 fn ask_recount(view: &View, c: &Complaint, yes: bool) -> Result<()> {
-    match Evidence::read(&c.description) {
-        Some(claimed) => long_range(claimed.from, claimed.to, view.cfg.election_timing()?.elected_for, 6, yes),
+    let interval = Evidence::read(&c.description).map(|e| (e.from, e.to)).or_else(|| version::Versions::read(&c.description).map(|v| (v.from, v.to)));
+    match interval {
+        Some((from, to)) => long_range(from, to, view.cfg.election_timing()?.elected_for, 6, yes),
         None => Ok(()),
     }
 }
 
+/// The outdated-node evidence counted again over its own interval, as `file` counted it: the keys of the
+/// accused's owner and the accused's own; and what the owner's pool earned.
+fn recount_versions(view: &View, chain: &Graphql, c: &Complaint, claimed: &version::Versions, owner: &StdAddr) -> Result<(version::Versions, u128)> {
+    let pasts = history::rounds(chain, view.cfg.election_timing()?.elected_for, claimed.from, claimed.to)?;
+    let owners = history::owners(chain, &view.cfg, &pasts)?;
+    let whose = history::Whose::Owner(owner.clone());
+    let accused = HashBytes(*c.accused.as_slice());
+    let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
+    let parts = version::parts(chain, &rounds, &view.cfg.elector_address()?, claimed.version, claimed.from, claimed.to)?;
+    let (t, _) = version::tally(&parts, |key| *key == accused || whose.holds(key, &owners), claimed.version);
+    let found = version::evidence(chain, &t, claimed.version, claimed.from, claimed.to)?;
+    ensure!(found.first == claimed.first && found.last == claimed.last, "the masterchain blocks on the chain are not the ones the evidence names");
+    Ok((found, t.reward))
+}
+
 /// `complaint count`: the validator's blocks over the interval, round by round and in all, with the estimate.
-fn count_blocks(net: &Net, validator: Option<&str>, from: &str, to: &str, yes: bool) -> Result<Vec<String>> {
+fn count_blocks(net: &Net, validator: Option<&str>, from: &str, to: &str, reason: Reason, version: Option<u32>, yes: bool) -> Result<Vec<String>> {
     let (from, to) = When::flags(from, to)?;
+    let version = reason_version(reason, version)?;
     let chain = net.chain()?;
     let interval = Interval::of(chain, from, to)?;
     let cfg = net.config()?;
@@ -475,6 +536,9 @@ fn count_blocks(net: &Net, validator: Option<&str>, from: &str, to: &str, yes: b
     long_range(interval.from, interval.to, elected_for, if validator.is_some() { 5 } else { 7 }, yes)?;
     let pasts = history::rounds(chain, elected_for, interval.from, interval.to)?;
     let owners = history::owners(chain, &cfg, &pasts)?;
+    if let Some(version) = version {
+        return count_versions(chain, &cfg, &interval, pasts, &owners, validator, version);
+    }
     let Some(validator) = validator else {
         return count_table(chain, &cfg, &interval, pasts, &owners);
     };
@@ -485,10 +549,7 @@ fn count_blocks(net: &Net, validator: Option<&str>, from: &str, to: &str, yes: b
     interval.check(&total.evidence)?;
     let held: Vec<_> = parts.iter().filter(|p| !p.counts.is_empty()).collect();
     let mut lines = Vec::new();
-    let name = match &whose {
-        history::Whose::Owner(owner) => owner.to_string(),
-        history::Whose::Key(key) => format!("{key} (no bid names its owner)"),
-    };
+    let name = who_name(&whose);
     match (parts.as_slice(), held.first()) {
         ([part], Some(_)) => {
             let (at, _) = &part.counts[0];
@@ -525,6 +586,78 @@ fn count_blocks(net: &Net, validator: Option<&str>, from: &str, to: &str, yes: b
     lines.push(format!("  shardchains  {shard}"));
     lines.push(format!("  reward       {} tokens, its pool's part of the fees the elector took in these rounds", count::tokens_tenth(earned)));
     lines.push(format!("Estimate: {}.", total.words()));
+    Ok(lines)
+}
+
+/// `--version` with its reason, and not without it.
+fn reason_version(reason: Reason, version: Option<u32>) -> Result<Option<u32>> {
+    match reason {
+        Reason::MissedBlocks => {
+            ensure!(version.is_none(), "--version is for --reason outdated-node");
+            Ok(None)
+        }
+        Reason::OutdatedNode => version::named(version).map(Some),
+    }
+}
+
+/// How the output names whose blocks it counts.
+fn who_name(whose: &history::Whose) -> String {
+    match whose {
+        history::Whose::Owner(owner) => owner.to_string(),
+        history::Whose::Key(key) => format!("{key} (no bid names its owner)"),
+    }
+}
+
+/// `complaint count --reason outdated-node`: the rounds in which the validator's blocks carried an older node
+/// version than `version`; without `--validator`, every validator, the most rounds behind first.
+fn count_versions(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pasts: Vec<history::Past>, owners: &history::Owners, validator: Option<&str>, version: u32) -> Result<Vec<String>> {
+    let whose = validator.map(|v| history::Whose::find(v, &pasts, owners)).transpose()?;
+    let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
+    let parts = version::parts(chain, &rounds, &cfg.elector_address()?, version, interval.from, interval.to)?;
+    let (first, last) = count::pins(chain, interval.from, interval.to)?;
+    interval.check_pins(&first, &last)?;
+    let span = format!("from {} to {} (masterchain blocks {} to {})", utc(interval.from), utc(interval.to), first.seqno, last.seqno);
+    let newer = |p: &version::Part| format!("{:.0}%", p.newer * 100.0);
+    let Some(whose) = whose else {
+        let rows = version::rows(&parts, |key| history::Whose::of(key, owners), version);
+        let mut table: Vec<Vec<String>> = vec![["validator", "rounds", "behind", "no blocks", "versions", "reward"].map(String::from).to_vec()];
+        for (who, t) in &rows {
+            let mut cells = vec![format!("{}{}", who.short(), if t.several { "*" } else { "" })];
+            cells.extend(version::cells(t));
+            table.push(cells);
+        }
+        let widths: Vec<usize> = (0..6).map(|c| table.iter().map(|r| r[c].chars().count()).max().unwrap_or(0)).collect();
+        let (first_part, last_part) = (parts.first().expect("a part"), parts.last().expect("a part"));
+        let mut lines = vec![
+            format!("Blocks {span}: {} round(s), {} validators, against version {version}.", parts.len(), rows.len()),
+            format!("On version {version} or newer: {} of the weight in the first round, {} in the last. The most rounds behind first:", newer(first_part), newer(last_part)),
+            String::new(),
+        ];
+        for row in &table {
+            let cells: Vec<String> = row.iter().zip(&widths).enumerate().map(|(c, (cell, w))| if c == 0 || c == 4 { format!("{cell:<w$}") } else { format!("{cell:>w$}") }).collect();
+            lines.push(format!("  {}", cells.join("  ").trim_end()));
+        }
+        lines.push(String::new());
+        lines.push(format!("{} of {} were behind in a round or more.", rows.iter().filter(|(_, t)| t.behind > 0).count(), rows.len()));
+        if rows.iter().any(|(_, t)| t.several) {
+            lines.push("* held several keys in one set: they are counted together.".into());
+        }
+        lines.push("reward: in tokens, each pool's part of the fees the elector took while its set validated.".into());
+        return Ok(lines);
+    };
+    let (t, each) = version::tally(&parts, |key| whose.holds(key, owners), version);
+    ensure!(t.rounds > 0, "the validator was in no set {span}");
+    let mut lines = vec![format!("Validator {}: in the set in {} of {} rounds.", who_name(&whose), t.rounds, parts.len()), format!("Its blocks {span}, against version {version}:")];
+    for (part, seen) in parts.iter().zip(&each) {
+        let line = match seen {
+            None => "not in the set".to_string(),
+            Some(s) if s.blocks == 0 => "no blocks".to_string(),
+            Some(s) => format!("version {}{}", s.words(), if s.highest.is_some_and(|h| h < version) { ", behind" } else { "" }),
+        };
+        lines.push(format!("  round of {}  {line}; {} of the weight on {version} or newer", utc(part.round.set.utime_since), newer(part)));
+    }
+    lines.push(format!("In all: behind version {version} in {} of {} rounds, without blocks in {}; versions seen: {}.", t.behind, t.rounds, t.silent, t.seen.words()));
+    lines.push(format!("  reward       {} tokens, its pool's part of the fees the elector took in these rounds", count::tokens_tenth(t.reward)));
     Ok(lines)
 }
 

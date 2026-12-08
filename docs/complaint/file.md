@@ -14,24 +14,27 @@ Counts the validator's blocks over the interval, as [complaint count](count.md) 
 
 ## Flags
 
-| Flag           | Value          | Default          | Meaning                                                                                                                                                                |
-| -------------- | -------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `-n`, `--name` | NAME           |                  | Pay from this node's Safe.                                                                                                                                             |
-| `--pay-from`   | FILE           |                  | Pay from the masterchain wallet this file describes.                                                                                                                   |
-| `--validator`  | ADDRESS or KEY | required         | The address the accused stakes from, a DePool's or one of its proxies', or its start as `complaint count` shows it; or its public key or the key's first 8 hex digits. |
-| `--from`       | WHEN           | required         | The interval's start: a UTC date or time, or a masterchain block.                                                                                                      |
-| `--to`         | WHEN           | required         | The interval's end: a date or time before which blocks count, or the last masterchain block.                                                                           |
-| `--fine`       | TOKENS         |                  | The fine in tokens.                                                                                                                                                    |
-| `--fine-share` | PERCENT        |                  | The fine as a share of the stake.                                                                                                                                      |
-| `--endpoint`   | URL            | mainnet's public | GraphQL endpoint of the network.                                                                                                                                       |
-| `--yes`        |                |                  | Pay without asking.                                                                                                                                                    |
-| `--dry-run`    |                |                  | Show everything and send nothing.                                                                                                                                      |
+| Flag           | Value                          | Default          | Meaning                                                                                                                                                                |
+| -------------- | ------------------------------ | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-n`, `--name` | NAME                           |                  | Pay from this node's Safe.                                                                                                                                             |
+| `--pay-from`   | FILE                           |                  | Pay from the masterchain wallet this file describes.                                                                                                                   |
+| `--validator`  | ADDRESS or KEY                 | required         | The address the accused stakes from, a DePool's or one of its proxies', or its start as `complaint count` shows it; or its public key or the key's first 8 hex digits. |
+| `--from`       | WHEN                           | required         | The interval's start: a UTC date or time, or a masterchain block.                                                                                                      |
+| `--to`         | WHEN                           | required         | The interval's end: a date or time before which blocks count, or the last masterchain block.                                                                           |
+| `--reason`     | missed-blocks or outdated-node | missed-blocks    | What to count.                                                                                                                                                         |
+| `--version`    | N                              |                  | outdated-node: the node version the validators should have run; ever-node 0.60 writes 60.                                                                              |
+| `--fine`       | TOKENS                         |                  | The fine in tokens.                                                                                                                                                    |
+| `--fine-share` | PERCENT                        |                  | The fine as a share of the stake.                                                                                                                                      |
+| `--endpoint`   | URL                            | mainnet's public | GraphQL endpoint of the network.                                                                                                                                       |
+| `--yes`        |                                |                  | Pay without asking.                                                                                                                                                    |
+| `--dry-run`    |                                |                  | Show everything and send nothing.                                                                                                                                      |
 
 ## Behaviour
 
 - It pays from one wallet, `-n` or `--pay-from`, in the masterchain: the elector takes complaints from nowhere else, so a DePool validator's Safe cannot file. `--dry-run` needs no wallet.
 - `-n` needs root, and pays under the node's locks as every spend from its Safe. Without a terminal it needs `--yes`.
 - It needs a fine: `--fine`, `--fine-share` or both. The interval follows [complaint count](count.md)'s rules and may be of any length; one of more than two rounds asks first, and `--yes` skips that question too.
+- `--reason outdated-node` files the rounds behind `--version` as `complaint count` counts them; its severity is 1.
 - The stake fined is the newest one the elector holds of the validator, found by the address it stakes from. A validator whose stake the elector no longer holds cannot be fined. The evidence counts that address's keys over the interval, as voters recount it.
 - Before sending anything it refuses: a refusal of the elector on the copy, in the elector's words; an elector that does not save votes, as mainnet's today; a wallet holding less than the amount plus 1 token for fees.
 - It sends exactly what the elector's `complaint_storage_price` asks. The elector keeps the price whatever the outcome and hands back the other 1.073741824 tokens.

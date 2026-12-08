@@ -161,6 +161,27 @@ interval to its first and last masterchain blocks, so every recount covers the s
 carries the filer's counts: the accused's blocks and all blocks, on each chain. A recount whose
 pinned blocks have other hashes on the chain, or do not bound the interval, is refused.
 
+**The outdated-node reason**
+
+`--reason outdated-node --version N` (`complaint::version`). ever-node writes its protocol version
+into each block it makes (`gen_software_version`; 60 for ever-node 0.60) when param 8 enables
+version reports, as mainnet's does.
+
+1. Rounds, owners and the validator as in steps 1 to 3 above.
+2. For each round's part, one query per 20 keys reads, for every key of the set, how many blocks it
+   made on any chain and the lowest and highest version among them (`Graphql::versions`).
+3. The part of the set's weight whose highest version is N or newer: the context in each round's
+   line and the table's head.
+4. A round of the validator is behind when its blocks' highest version is below N, and without blocks
+   when it made none. Several keys of one owner in one set count together.
+5. The reward as in step 11. There is no estimate: the counts are for validators to judge.
+6. Without `--validator`, every owner, the most rounds behind first.
+
+Its evidence: one cell of 784 bits, `node_versions#45764e56 from:uint32 to:uint32 first:uint32
+first_hash:bits256 last:uint32 last_hash:bits256 version:uint32 rounds:uint16 behind:uint16
+silent:uint16 highest:uint32`: the interval pinned as above, N, the rounds in the set, behind and
+without blocks, and the highest version seen. `file` gives it severity 1.
+
 ## Simulate a complaint
 
 Command: [`complaint simulate`](../complaint/simulate.md). Code: in the engine,

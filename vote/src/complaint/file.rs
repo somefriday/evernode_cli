@@ -8,8 +8,9 @@ use ever_block::{Cell, UInt256};
 use tycho_types::models::StdAddr;
 use tycho_types::prelude::HashBytes;
 
-use super::count::{self, Count, Interval, Round, When};
+use super::count::{self, Interval, Round, When};
 use super::history;
+use super::version;
 use super::rule::Estimate;
 use super::simulate::{self, Plan};
 use super::{View, asked, data, long_range, parse_share, parse_tokens, percent, staker, tokens};
@@ -18,6 +19,7 @@ use crate::elector::sandbox::Sandbox;
 use crate::elector::storage::{self, Complaint};
 use crate::elector::{answers, messages};
 use crate::node::Net;
+use crate::timeline::utc;
 use crate::wallet::{Transfer, Wallet};
 
 /// The elector's answer to a complaint it registers.
@@ -28,6 +30,8 @@ pub struct Filing {
     pub validator: String,
     pub from: String,
     pub to: String,
+    pub reason: super::Reason,
+    pub version: Option<u32>,
     pub fine: Option<String>,
     pub fine_share: Option<String>,
     pub yes: bool,
@@ -45,9 +49,10 @@ pub struct Prepared {
 /// The complaint against `key` built from `count`, filed on the copy `sb` by `filer`: a refusal of the
 /// elector, or an elector that does not save votes, stops it here. TON's lite-client writes severity 2 for a
 /// severe case and 1 for any other; the elector keeps it and reads it nowhere.
-pub fn prepare(sb: Sandbox, election: u32, key: &UInt256, count: &Count, fine: u128, fine_part: u32, filer: &UInt256) -> Result<Prepared> {
-    let severity = if count.estimate() == Estimate::Severe { 2 } else { 1 };
-    let body = messages::complaint(election, key, count.evidence.cell()?, fine, fine_part, severity)?;
+/// `evidence`: the complaint's description and its severity.
+pub fn prepare(sb: Sandbox, election: u32, key: &UInt256, evidence: (Cell, u8), fine: u128, fine_part: u32, filer: &UInt256) -> Result<Prepared> {
+    let (description, severity) = evidence;
+    let body = messages::complaint(election, key, description, fine, fine_part, severity)?;
     let outcome = simulate::play(sb, Plan::New { election, accused: key.clone(), body: body.clone(), filer: filer.clone() }, false)?;
     let (answer, send) = outcome.filing.context("the copy filed nothing")?;
     ensure!(answer == FILED, "the elector would refuse it: it {} (0x{answer:08x}); nothing sent", answers::words(Some(answer), None, false));
@@ -70,6 +75,7 @@ pub(super) fn payer(net: &Net, missing: &str) -> Result<Wallet> {
 pub fn file(net: &Net, f: Filing) -> Result<()> {
     // the flags first: nothing is read before they are right
     let (from, to) = When::flags(&f.from, &f.to)?;
+    let version = super::reason_version(f.reason, f.version)?;
     ensure!(f.fine.is_some() || f.fine_share.is_some(), "a complaint asks for a fine: --fine TOKENS, --fine-share PERCENT, or both");
     let fine = f.fine.as_deref().map(parse_tokens).transpose()?.unwrap_or(0);
     let fine_part = f.fine_share.as_deref().map(parse_share).transpose()?.unwrap_or(0);
@@ -104,23 +110,42 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
     let whose = history::Whose::Owner(owner.clone());
     let accused = HashBytes(*key.as_slice());
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
-    let (parts, count, earned) =
-        count::count_range(chain, &rounds, &view.cfg.catchain()?, &view.cfg.elector_address()?, |k| *k == accused || whose.holds(k, &owners), from, to)?;
-    interval.check(&count.evidence)?;
+    let elector = view.cfg.elector_address()?;
+    let counted = |k: &HashBytes| *k == accused || whose.holds(k, &owners);
+    let (description, severity, mut lines) = match version {
+        None => {
+            let (parts, count, earned) = count::count_range(chain, &rounds, &view.cfg.catchain()?, &elector, counted, from, to)?;
+            interval.check(&count.evidence)?;
+            let [mc, shard] = count.chains();
+            let held = parts.iter().filter(|p| !p.counts.is_empty()).count();
+            let lines = vec![
+                format!("Complaint against {owner}, missed blocks: key {}, whose stake election {} holds.", key.to_hex_string(), election.id),
+                format!("Its blocks {}: in the set in {held} of {} rounds.", count.evidence.interval(), parts.len()),
+                format!("  masterchain  {mc}"),
+                format!("  shardchains  {shard}"),
+                format!("  earned       {} tokens, its pool's part of the fees the elector took then", count::tokens_tenth(earned)),
+                format!("Estimate: {}.", count.words()),
+            ];
+            (count.evidence.cell()?, if count.estimate() == Estimate::Severe { 2 } else { 1 }, lines)
+        }
+        Some(version) => {
+            let parts = version::parts(chain, &rounds, &elector, version, from, to)?;
+            let (t, _) = version::tally(&parts, counted, version);
+            ensure!(t.rounds > 0, "the validator was in no set from {} to {}", utc(from), utc(to));
+            let versions = version::evidence(chain, &t, version, from, to)?;
+            interval.check_pins(&versions.first, &versions.last)?;
+            let lines = vec![
+                format!("Complaint against {owner}, outdated node: key {}, whose stake election {} holds.", key.to_hex_string(), election.id),
+                format!("Its blocks {}: {}.", versions.interval(), versions.numbers()),
+                format!("  earned       {} tokens, its pool's part of the fees the elector took then", count::tokens_tenth(t.reward)),
+            ];
+            (versions.cell()?, 1, lines)
+        }
+    };
     // the dry run: the complaint filed on a copy by the payer, and two votes of one stand-in key
     let filer = payer.as_ref().map_or(UInt256::from(simulate::FILER), |p| UInt256::from(p.address.address.0));
-    let Prepared { body, send, complaint: filed } = prepare(simulate::copy(&view, None)?, election.id, &key, &count, fine, fine_part, &filer)?;
+    let Prepared { body, send, complaint: filed } = prepare(simulate::copy(&view, None)?, election.id, &key, (description, severity), fine, fine_part, &filer)?;
     let fine_now = filed.fine_on(stake);
-    let [mc, shard] = count.chains();
-    let held = parts.iter().filter(|p| !p.counts.is_empty()).count();
-    let mut lines = vec![
-        format!("Complaint against {owner}: key {}, whose stake election {} holds.", key.to_hex_string(), election.id),
-        format!("Its blocks {}: in the set in {held} of {} rounds.", count.evidence.interval(), parts.len()),
-        format!("  masterchain  {mc}"),
-        format!("  shardchains  {shard}"),
-        format!("  earned       {} tokens, its pool's part of the fees the elector took then", count::tokens_tenth(earned)),
-        format!("Estimate: {}.", count.words()),
-    ];
     let mut row = |label: &str, text: String| lines.push(format!("  {label:<12} {text}"));
     row("fine", format!("{}: {} tokens now, {} of its stake of {} tokens", asked(fine, fine_part), tokens(fine_now), percent(fine_now.min(u64::MAX as u128) as u64, stake.min(u64::MAX as u128) as u64), tokens(stake)));
     if fine_now == stake {
@@ -181,6 +206,7 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::complaint::count::Count;
     use crate::complaint::count::{Evidence, Pin};
     use crate::complaint::fixtures;
     use crate::complaint::rule::Judged;
@@ -215,7 +241,7 @@ mod tests {
     fn an_accepted_complaint_decodes_back_to_what_was_given() {
         let (sb, key, election, stake) = active("elector-2dfaa64c.boc");
         let filer = UInt256::from([0x42; 32]);
-        let ready = prepare(sb, election, &key, &idle(), 101 * crate::EVER, 1 << 30, &filer).unwrap();
+        let ready = prepare(sb, election, &key, (idle().evidence.cell().unwrap(), 2), 101 * crate::EVER, 1 << 30, &filer).unwrap();
         let c = &ready.complaint;
         assert_eq!((c.accused.clone(), c.reward_addr.clone(), c.fine, c.fine_part), (key, filer, 101 * crate::EVER, 1 << 30));
         assert_eq!(Evidence::read(&c.description), Some(idle().evidence));
@@ -231,12 +257,12 @@ mod tests {
     fn the_elector_s_refusals_stop_it_before_anything_is_sent() {
         let (sb, key, election, stake) = active("elector-2dfaa64c.boc");
         let filer = UInt256::from([0x42; 32]);
-        let refused = |sb: Sandbox, fine: u128| format!("{:#}", prepare(sb, election, &key, &idle(), fine, 0, &filer).err().expect("refused"));
+        let refused = |sb: Sandbox, fine: u128| format!("{:#}", prepare(sb, election, &key, (idle().evidence.cell().unwrap(), 2), fine, 0, &filer).err().expect("refused"));
         assert!(refused(sb.clone(), stake + 1).contains("the fine above the stake"));
         assert!(refused(sb.clone(), crate::EVER).contains("the fine not above the price"));
         // the same complaint, from the same filer at the same time, is the same cell
         let mut filed = sb.clone();
-        let ready = prepare(sb, election, &key, &idle(), 10_000 * crate::EVER, 0, &filer).unwrap();
+        let ready = prepare(sb, election, &key, (idle().evidence.cell().unwrap(), 2), 10_000 * crate::EVER, 0, &filer).unwrap();
         filed.run(&Input::Message { src: Box::new(masterchain(&filer).unwrap()), value: ready.send, body: ready.body, bounced: false }, false).unwrap();
         assert!(refused(filed, 10_000 * crate::EVER).contains("already filed"));
     }
@@ -244,7 +270,7 @@ mod tests {
     #[test]
     fn on_mainnet_s_elector_it_is_refused_before_anything_is_sent() {
         let (sb, key, election, _) = active("elector-3f9e354f.boc");
-        let error = prepare(sb, election, &key, &idle(), 10_000 * crate::EVER, 0, &UInt256::from([0x42; 32])).err().expect("refused");
+        let error = prepare(sb, election, &key, (idle().evidence.cell().unwrap(), 2), 10_000 * crate::EVER, 0, &UInt256::from([0x42; 32])).err().expect("refused");
         assert!(format!("{error:#}").starts_with("the elector does not save votes"), "{error:#}");
     }
 
@@ -253,6 +279,8 @@ mod tests {
     fn wrong_flags_are_refused_naming_the_flag() {
         let net: Net = serde_json::from_str("{}").unwrap();
         let filing = |from: &str, to: &str, fine: Option<&str>, share: Option<&str>| Filing {
+            reason: crate::complaint::Reason::MissedBlocks,
+            version: None,
             validator: "3f9a1b2c".into(),
             from: from.into(),
             to: to.into(),
