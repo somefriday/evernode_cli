@@ -61,28 +61,34 @@ pub struct Sent {
     pub body: UInt256,
 }
 
-/// The instructions a run executed: each site (its cell and bit offset) and kind, and where the VM stopped
-/// with an exception.
+/// The instructions the VM tried in a run: each site (its cell and bit offset) and kind, and the last one,
+/// which is where a run that failed stopped.
 #[derive(Clone, Default)]
 pub struct Trace {
     pub sites: HashSet<(UInt256, usize)>,
     pub kinds: BTreeSet<String>,
-    pub exception_at: Option<(UInt256, usize)>,
+    pub last: Option<(UInt256, usize)>,
+    /// where the VM reads its next instruction
+    next: Option<(UInt256, usize)>,
 }
 
 impl Trace {
-    fn record(&mut self, info: &EngineTraceInfo) {
-        let site = (info.cmd_code.cell().repr_hash(), info.cmd_code.pos());
-        match info.info_type {
-            EngineTraceInfoType::Normal => {
-                self.sites.insert(site);
-                if let Some(kind) = info.cmd_str.split_whitespace().next() {
-                    self.kinds.insert(kind.to_string());
-                }
+    /// ever-vm reports an instruction after it ran, and builds its place from the cell the VM is then in: for
+    /// a call or a jump into another cell that is the cell it went to, at an offset that is often not the
+    /// instruction's. So an instruction's place is taken from where the VM stood after the event before it;
+    /// every implicit step has an event of its own. A handler that catches an exception starts with no event,
+    /// so its first instruction would be placed after the one that threw; the elector has no such handler.
+    fn record(&mut self, engine: &Engine, info: &EngineTraceInfo) {
+        if info.info_type == EngineTraceInfoType::Normal {
+            let site = self.next.take().unwrap_or_else(|| (info.cmd_code.cell().repr_hash(), info.cmd_code.pos()));
+            self.sites.insert(site.clone());
+            if let Some(kind) = info.cmd_str.split_whitespace().next() {
+                self.kinds.insert(kind.to_string());
             }
-            EngineTraceInfoType::Exception => self.exception_at = Some(site),
-            _ => {}
+            self.last = Some(site);
         }
+        let code = engine.cc().code();
+        self.next = code.cell_opt().map(|cell| (cell.repr_hash(), code.pos()));
     }
 }
 
@@ -177,6 +183,16 @@ impl Sandbox {
         self.account()?.get_code().context("the elector has no code")
     }
 
+    /// The VM capabilities the network's config sets.
+    pub fn capabilities(&self) -> Result<u64> {
+        Ok(BlockchainConfig::with_config(self.params.clone())?.capabilites())
+    }
+
+    /// The elector's balance, in nanotokens.
+    pub fn balance(&self) -> Result<u128> {
+        Ok(self.account()?.balance().map_or(0, |balance| balance.grams.as_u128()))
+    }
+
     pub fn data(&self) -> Result<Cell> {
         self.account()?.get_data().context("the elector has no data")
     }
@@ -220,7 +236,7 @@ impl Sandbox {
         };
         if traced {
             let trace = trace.clone();
-            params.trace_callback = Some(Arc::new(move |_: &Engine, info: &EngineTraceInfo| trace.lock().unwrap().record(info)));
+            params.trace_callback = Some(Arc::new(move |engine: &Engine, info: &EngineTraceInfo| trace.lock().unwrap().record(engine, info)));
         }
         let config = BlockchainConfig::with_config(self.params.clone())?;
         let before = self.elector.clone();
@@ -300,7 +316,7 @@ impl Sandbox {
         let trace = Arc::new(Mutex::new(Trace::default()));
         if traced {
             let trace = trace.clone();
-            engine.set_trace_callback(move |_, info| trace.lock().unwrap().record(info));
+            engine.set_trace_callback(move |engine, info| trace.lock().unwrap().record(engine, info));
         }
         let (success, exit) = match engine.execute() {
             Ok(exit) => (true, exit),
@@ -357,5 +373,46 @@ mod tests {
     fn a_getter_id_is_funcs() {
         // the elector's `complaint_storage_price`, as `vote` read it from its method dictionary
         assert_eq!(method_id("complaint_storage_price"), 97951);
+    }
+
+    /// The trace of `code` run in a bare VM with `stack`.
+    fn traced(code: &Cell, stack: Stack) -> Trace {
+        let trace = Arc::new(Mutex::new(Trace::default()));
+        let mut engine = Engine::with_capabilities(0).setup(SliceData::load_cell(code.clone()).unwrap(), None, Some(stack), Some(Gas::test()));
+        let seen = trace.clone();
+        engine.set_trace_callback(move |engine, info| seen.lock().unwrap().record(engine, info));
+        let _ = engine.execute();
+        trace.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn an_instruction_is_placed_where_the_vm_read_it() {
+        // 20 NOPs, CALLREF { INC }, then DEC. ever-vm reports the CALLREF in the called cell, at offset 0:
+        // its own offset, 160, is past that cell's 8 bits.
+        let mut called = BuilderData::new();
+        called.append_raw(&[0xa4], 8).unwrap();
+        let called = called.into_cell().unwrap();
+        let mut root = BuilderData::new();
+        root.append_raw(&[0; 20], 160).unwrap().append_raw(&[0xdb, 0x3c, 0xa5], 24).unwrap();
+        root.checked_append_reference(called.clone()).unwrap();
+        let root = root.into_cell().unwrap();
+        let mut stack = Stack::new();
+        stack.push(StackItem::int(7));
+        let trace = traced(&root, stack);
+        let mut expected: HashSet<_> = (0..20).map(|nop| (root.repr_hash(), nop * 8)).collect();
+        expected.extend([(root.repr_hash(), 160), (called.repr_hash(), 0), (root.repr_hash(), 176)]);
+        assert_eq!(trace.sites, expected);
+        assert_eq!(trace.kinds.iter().map(String::as_str).collect::<Vec<_>>(), ["CALLREF", "DEC", "INC", "NOP"]);
+    }
+
+    #[test]
+    fn a_run_stops_at_the_last_instruction_the_vm_tried() {
+        // NOP, then 0xf8 0x06, which is no instruction of ever-vm (exit code 6), then a NOP it never reaches
+        let mut code = BuilderData::new();
+        code.append_raw(&[0x00, 0xf8, 0x06, 0x00], 32).unwrap();
+        let code = code.into_cell().unwrap();
+        let trace = traced(&code, Stack::new());
+        assert_eq!(trace.last, Some((code.repr_hash(), 8)));
+        assert_eq!(trace.sites, [(code.repr_hash(), 0), (code.repr_hash(), 8)].into_iter().collect());
     }
 }

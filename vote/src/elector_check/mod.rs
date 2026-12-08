@@ -5,15 +5,19 @@
 //! from that code with `propose`'s own `Change::plan`, and its hash must be the one given. The baseline is the
 //! elector the network runs now, read with the config from a node's own state through its console, or
 //! through the endpoint, and trusted as it is: no hash is pinned for it, since the network's elector changes
-//! with every upgrade. Then the test suite runs every case on the baseline and on the candidate, from states
-//! made from genesis under the network's params (`vote/elector_testing_rules.md`): the instructions line says
-//! what ever-vm ran of the candidate, and the tests line, `SAME` or `CHANGED`, what the candidate does
-//! differently.
+//! with every upgrade. Then the test suite runs every case and every scenario on the baseline and on the
+//! candidate, from states made from genesis under the network's params (`vote/elector_testing_rules.md`): the
+//! instructions line says how much of the candidate ever-vm ran and whether it knows the rest, the safety
+//! rules line whether the candidate kept the rules no elector may break, and the tests line, `SAME` or
+//! `CHANGED`, what the candidate does differently.
 
 mod cases;
+mod coverage;
 mod messages;
 mod report;
+mod rules;
 mod sandbox;
+mod scenarios;
 mod states;
 
 use anyhow::{Context, Result, bail};
@@ -30,8 +34,8 @@ use crate::short;
 const CONFIG_FILE: &str = "/tmp/evernode-vote-config.boc";
 const ELECTOR_FILE: &str = "/tmp/evernode-vote-elector.boc";
 
-/// Prints the candidate, proposal, baseline, instructions and tests lines for `change`, an elector upgrade;
-/// true when none fails. `source` says what the code was compiled from; `node` names the listed node to read
+/// Prints the candidate, proposal, baseline, instructions, safety rules and tests lines for `change`, an
+/// elector upgrade; true when none fails. `source` says what the code was compiled from; `node` names the listed node to read
 /// the chain through.
 pub fn run(net: &Net, node: Option<&str>, change: Change, given: &HashBytes, source: Option<&str>) -> Result<bool> {
     let Change::ElectorCode { code, data } = &change else { bail!("review-elector checks an elector upgrade") };
@@ -66,38 +70,53 @@ pub fn run(net: &Net, node: Option<&str>, change: Change, given: &HashBytes, sou
     let hash = *current.repr_hash();
     let same = if hash == code_hash { ", the same code" } else { "" };
     println!("{}", line("baseline", PASS, &format!("current elector read from {from}: code {}…{same}", short(&hash))));
-    let outcomes = match suite(&cfg, &current, &code, &data) {
-        Ok(outcomes) => outcomes,
+    let (outcomes, scenarios, cover) = match suite(&cfg, &current, &code, &data) {
+        Ok(ran) => ran,
         Err(e) => {
             println!("{}", line("tests", FAIL, &format!("the cases cannot run: {e:#}")));
             return Ok(false);
         }
     };
-    let found = report::Instructions::of(&outcomes);
-    let instructions = match &found.unknown {
-        None => {
-            let mut text = format!("ever-vm ran {} instructions of the {what}, {} kinds, none unknown", report::thousands(found.sites), found.kinds);
+    let found = report::Instructions::of(&outcomes, &scenarios);
+    let at = |cell: &UInt256, offset: &usize| format!("{}…:{offset}", &cell.to_hex_string()[..12]);
+    let instructions = match (&found.unknown, &cover.unknown) {
+        (Some((case, cell, offset)), _) => line("instructions", FAIL, &format!("ever-vm does not know the instruction at {}, in {case}", at(cell, offset))),
+        (None, Some((cell, offset, name))) => line("instructions", FAIL, &format!("ever-vm does not know {name} at {}", at(cell, offset))),
+        // code that is no instruction to the disassembler cannot be checked: the review does not pass it
+        (None, None) if cover.unread > 0 => line("instructions", FAIL, &format!("{} parts of the {what} cannot be read as instructions", cover.unread)),
+        (None, None) => {
+            let mut text = format!(
+                "ever-vm knows all {} instructions of the {what}; the cases ran {} of them, {} kinds",
+                report::thousands(cover.all),
+                report::thousands(cover.ran),
+                found.kinds
+            );
+            if cover.unlisted > 0 {
+                text += &format!("; the cases ran {} more that the disassembler does not list", cover.unlisted);
+            }
             if !found.new_kinds.is_empty() {
                 text += &format!("; kinds the current elector does not run: {}", found.new_kinds.join(", "));
             }
             line("instructions", PASS, &text)
         }
-        Some((case, cell, offset)) => {
-            line("instructions", FAIL, &format!("ever-vm does not know the instruction at {}…:{offset}, in {case}", &cell.to_hex_string()[..12]))
-        }
     };
     println!("{instructions}");
-    let changed = outcomes.iter().filter(|o| report::Diff::of(o).changed()).count();
+    let (kept, text, broken) = report::rules(&outcomes, &scenarios);
+    println!("{}", line("safety rules", if kept { PASS } else { FAIL }, &text));
+    for line in broken {
+        println!("{line}");
+    }
+    let (all, changed) = report::counts(&outcomes, &scenarios);
     let text = match changed {
-        0 => format!("{} cases against the current elector: all the same", outcomes.len()),
-        n => format!("{} cases against the current elector: {} the same, {n} changed", outcomes.len(), outcomes.len() - n),
+        0 => format!("{all} cases against the current elector: all the same"),
+        n => format!("{all} cases against the current elector: {} the same, {n} changed", all - n),
     };
     println!("{}", line("tests", if changed == 0 { "SAME" } else { "CHANGED" }, &text));
     println!();
-    for detail in report::details(&outcomes, &report::Colour::detect()) {
+    for detail in report::details(&outcomes, &scenarios, &report::Colour::detect()) {
         println!("{detail}");
     }
-    Ok(matches && found.unknown.is_none())
+    Ok(matches && found.unknown.is_none() && cover.unknown.is_none() && cover.unread == 0 && kept)
 }
 
 const PASS: &str = "PASS";
@@ -108,16 +127,25 @@ fn line(check: &str, status: &str, text: &str) -> String {
     format!("{check:<13}{status:<9}{text}")
 }
 
-/// Every case on the current code and on the candidate, from states made on the current code under the
-/// network's params.
-fn suite(cfg: &ConfigAccount, current: &Cell, candidate: &Cell, data: &Cell) -> Result<Vec<cases::Outcome>> {
+/// Every case and scenario on the current code and on the candidate, from states made on the current code
+/// under the network's params, and how much of the candidate they ran.
+fn suite(cfg: &ConfigAccount, current: &Cell, candidate: &Cell, data: &Cell) -> Result<(Vec<cases::Outcome>, Vec<scenarios::ScenarioOutcome>, coverage::Coverage)> {
     let to = proposal::to_ever;
     let (current, candidate, data) = (to(current)?, to(candidate)?, to(data)?);
-    let params = cfg.params.root().clone().context("the config has no params")?;
-    let mut states = states::States::new(to(&params)?, UInt256::from(cfg.address.address.0), current.clone())?;
+    let params = to(&cfg.params.root().clone().context("the config has no params")?)?;
+    let config = UInt256::from(cfg.address.address.0);
+    let mut states = states::States::new(params.clone(), config.clone(), current.clone(), states::Weights::Heavy)?;
     let upgrade = |code: &ever_block::Cell| messages::upgrade_code(code, Some(&data));
     let (to_current, to_candidate) = (upgrade(&current)?, upgrade(&candidate)?);
-    cases::run(&mut states, (&to_current, &current.repr_hash()), (&to_candidate, &candidate.repr_hash()))
+    let (on_current, on_candidate) = ((&to_current, &current.repr_hash()), (&to_candidate, &candidate.repr_hash()));
+    let outcomes = cases::run(&mut states, on_current, on_candidate)?;
+    // the scenarios' own set: no validator holds 2/3 of its weight
+    let spread = states::States::new(params, config, current.clone(), states::Weights::Spread)?;
+    let scenarios = scenarios::run(&spread.ctx, &spread.genesis(), on_current, on_candidate)?;
+    // every instruction of the candidate, known or not to ever-vm under the network's capabilities
+    let ran = report::Instructions::sites(&outcomes, &scenarios);
+    let cover = coverage::coverage(&candidate, &ran, spread.genesis().capabilities()?)?;
+    Ok((outcomes, scenarios, cover))
 }
 
 /// The config and the elector's account: from the node's own state through its console, or through the endpoint.

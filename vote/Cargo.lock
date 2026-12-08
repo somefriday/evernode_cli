@@ -688,6 +688,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ever_assembler"
+version = "1.8.0"
+source = "git+https://github.com/everx-labs/ever-assembler.git?rev=0567ffa59a3bb3c3ebcb3c766335dcca2ea2c837#0567ffa59a3bb3c3ebcb3c766335dcca2ea2c837"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ever_block",
+ "ever_vm",
+ "hex",
+ "log",
+ "num",
+ "num-traits",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "ever_block"
 version = "1.11.20"
 source = "git+https://github.com/everx-labs/ever-block.git?tag=1.11.20#20cd74844f5531538a280c23eeaf6e8a47362a26"
@@ -767,7 +785,7 @@ dependencies = [
 
 [[package]]
 name = "evernode-vote"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "adnl",
  "anyhow",
@@ -776,6 +794,7 @@ dependencies = [
  "bip39",
  "clap",
  "ed25519-dalek",
+ "ever_assembler",
  "ever_block",
  "ever_block_json",
  "ever_executor",

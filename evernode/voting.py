@@ -43,7 +43,7 @@ from .compilers import func
 
 ENGINE = "evernode-vote"
 # The engine release this module speaks to; vote/Cargo.toml has the same version.
-ENGINE_VERSION = "0.2.14"
+ENGINE_VERSION = "0.2.15"
 # Set on every engine run: the engine's help then leaves out --net, --lock, --from and
 # --secret, which evernode sets itself or refuses (REFUSED_OPTIONS).
 ENGINE_WRAPPED = "EVERNODE_VOTE_WRAPPED"

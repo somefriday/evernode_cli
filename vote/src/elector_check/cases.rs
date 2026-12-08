@@ -6,7 +6,9 @@ use anyhow::{Context, Result, ensure};
 use ever_block::{Cell, MsgAddressInt, UInt256};
 
 use super::messages::{self, Bid};
+use super::rules::{self, Violation};
 use super::sandbox::{Arg, EVER, Input, Run, Sandbox, masterchain};
+use super::scenarios::{Record, Snapshot};
 use super::states::{self, Ctx, MAX_FACTOR, State, States, Validator, activate, complaint_against, complaint_fine, complaint_price, storage};
 
 /// What a test bid that must be refused carries: above 1/4096 of any total the suite builds, so it is refused
@@ -52,7 +54,7 @@ fn complaint(ctx: &Ctx, sb: &Sandbox, body: Cell) -> Result<Input> {
 }
 
 /// The suite's election and the complaint filed in it.
-fn filed(sb: &Sandbox) -> Result<(u32, UInt256)> {
+pub(super) fn filed(sb: &Sandbox) -> Result<(u32, UInt256)> {
     let storage = storage(sb)?;
     let election = storage.election()?;
     Ok((election.id, election.complaints.first().context("no complaint filed")?.clone()))
@@ -308,6 +310,8 @@ pub struct Outcome {
     pub name: &'static str,
     pub current: Run,
     pub new: Run,
+    /// the rules the case's transaction broke, on the current code and on the candidate
+    pub broken: (Vec<Violation>, Vec<Violation>),
 }
 
 /// Runs every case twice from its state: after an upgrade to the current code, and after one to the
@@ -317,18 +321,23 @@ pub fn run(states: &mut States, current: (&Cell, &UInt256), candidate: (&Cell, &
     for case in cases() {
         let mut sb = states.get(case.state)?;
         let input = (case.input)(&states.ctx, &mut sb).with_context(|| format!("{}: its input cannot be made", case.name))?;
-        let current = after_upgrade(sb.clone(), current, &input).with_context(|| format!("{}: on the current code", case.name))?;
-        let new = after_upgrade(sb, candidate, &input).with_context(|| format!("{}: on the candidate", case.name))?;
-        outcomes.push(Outcome { name: case.name, current, new });
+        let (current, broken) = after_upgrade(sb.clone(), current, &input).with_context(|| format!("{}: on the current code", case.name))?;
+        let (new, new_broken) = after_upgrade(sb, candidate, &input).with_context(|| format!("{}: on the candidate", case.name))?;
+        outcomes.push(Outcome { name: case.name, current, new, broken: (broken, new_broken) });
     }
     Ok(outcomes)
 }
 
-/// The upgrade message from param 0's address, as an accepted vote sends it, then the case's input.
-fn after_upgrade(mut sb: Sandbox, (body, code): (&Cell, &UInt256), input: &Input) -> Result<Run> {
+/// The upgrade message from param 0's address, as an accepted vote sends it, then the case's input: its run,
+/// and the rules that one transaction broke.
+fn after_upgrade(mut sb: Sandbox, (body, code): (&Cell, &UInt256), input: &Input) -> Result<(Run, Vec<Violation>)> {
     let upgrade = sb.run(&message(&sb.config.clone(), EVER, body.clone()), false)?;
     ensure!(sb.code()?.repr_hash() == *code, "the upgrade does not install the code (exit code {})", upgrade.exit);
-    sb.run(input, true)
+    let before = Snapshot::of(&sb)?;
+    let run = sb.run(input, true)?;
+    let record = Record { step: None, input: input.clone(), before, after: Snapshot::of(&sb)?, run: run.clone() };
+    let broken = rules::case(&record, &sb.config);
+    Ok((run, broken))
 }
 
 #[cfg(test)]

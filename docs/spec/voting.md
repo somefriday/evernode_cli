@@ -103,12 +103,27 @@ Command: [`vote review-elector`](../vote/review-elector.md). Code: `voting.revie
    from param 0's address installs the current code, or the candidate, with the proposal's data;
    then the case's input runs. Each run's result, storage and messages are compared; gas only as a
    difference.
-   - instructions: the candidate's instruction sites and kinds the cases ran, the kinds the current
-     elector does not run, and `FAIL` when ever-vm does not know an instruction (exit code 6);
-   - tests: `SAME` when no case changed, `CHANGED` when some did, `FAIL` when the suite cannot run.
-     Then one row per method and one block per changed case, in words; red for a change in result
-     or messages, yellow for storage alone, on a terminal without `NO_COLOR`.
-6. The exit code is 1 when a line fails. `CHANGED` is not a failure: the reader judges each change.
+6. The engine runs the scenarios: each a script of several steps, twice from genesis, with the
+   current code or the candidate installed where the script upgrades. In a `vote` or `lifecycle`
+   scenario that is the first transaction, so each code builds its own states; in an `after upgrade`
+   scenario it comes in the middle. The steps after the upgrade are compared one by one, as cases
+   are. The scenarios' validator set has no validator with 2/3 of the weight.
+7. After each case's transaction and every transaction of every scenario, on both codes, the engine
+   checks the 5 safety rules: books, stakes, fines, authority and recovery. A case keeps no record
+   of who voted, so the voters' weight and the fine's size are checked in the scenarios.
+8. The engine prints three more lines:
+   - instructions: the candidate's instructions as EverX's disassembler lists them, each run alone
+     in ever-vm under the network's capabilities; how many of them the cases and scenarios ran, and
+     the kinds the current elector does not run. `FAIL` when ever-vm does not know an instruction,
+     listed or met in a case (exit code 6), or when part of the code cannot be read as instructions;
+   - safety rules: `PASS` when the candidate kept every rule, `FAIL` with the rule, the case or the
+     scenario and its step when it broke one. What the current elector broke is shown and fails
+     nothing;
+   - tests: `SAME` when no case or scenario changed, `CHANGED` when some did, `FAIL` when the suite
+     cannot run. Then one row per method and one block per changed case, in words, a scenario's
+     block step by step; red for a change in result or messages, yellow for storage alone, on a
+     terminal without `NO_COLOR`.
+9. The exit code is 1 when a line fails. `CHANGED` is not a failure: the reader judges each change.
 
 ## Propose and pay
 

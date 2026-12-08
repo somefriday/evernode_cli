@@ -1,6 +1,6 @@
 [package]
 name = "evernode-vote"
-version = "0.2.14"
+version = "0.2.15"
 edition = "2024"
 rust-version = "1.90"
 description = "Changes Everscale's network config by validator vote: burns the config master key (the \"dictator\"), sets params, upgrades code"
@@ -15,6 +15,9 @@ ever_block_json = { git = "https://github.com/everx-labs/ever-block-json.git", t
 ever_executor = { git = "https://github.com/everx-labs/ever-executor.git", tag = "1.18.22" }
 # runs wallet getters locally (what ever-sdk's run_tvm does), the tag ever_executor uses
 ever_vm = { git = "https://github.com/everx-labs/ever-vm.git", tag = "2.2.21" }
+# EverX's disassembler, of ever_vm's own toolchain: review-elector lists every instruction of an elector's code
+# with it. The revision that builds against ever_block 1.11.20 and ever_vm 2.2.21.
+ever_assembler = { git = "https://github.com/everx-labs/ever-assembler.git", rev = "0567ffa59a3bb3c3ebcb3c766335dcca2ea2c837" }
 ton_api = { git = "https://github.com/everx-labs/ever-tl.git", package = "ton_api", tag = "0.4.29" }
 tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "time"] }
 anyhow = "1.0"

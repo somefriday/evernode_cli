@@ -9,7 +9,7 @@ use ever_block::{BuilderData, Cell, ConfigParams, Deserializable, Grams, Hashmap
 use sha2::{Digest, Sha256};
 
 use super::messages::{self, Bid};
-use super::sandbox::{EVER, Input, Sandbox, dict, masterchain, store_dict};
+use super::sandbox::{EVER, Input, Run, Sandbox, dict, masterchain, store_dict};
 
 pub const VALIDATORS: usize = 40;
 /// When the genesis validator set starts.
@@ -22,9 +22,38 @@ const FEES: u128 = 3 * EVER;
 pub const MAX_FACTOR: u32 = 3 << 16;
 /// Seconds between the sandbox's blocks.
 pub const BLOCK: u32 = 60;
-/// The weight of each genesis validator but validator 0, which holds 3/4 of the set's weight: one vote of
-/// its passes a complaint on any code, since the reference never saves a vote (see `complaint_filed`).
+/// The unit of a published set's weights.
 const GENESIS_WEIGHT: u64 = 1_000_000;
+
+/// How the test validators weigh in a set the suite publishes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weights {
+    /// Validator 0 holds 3/4 of the set's weight and each other validator 1/156: one vote of validator 0
+    /// passes a complaint on any code, also on one that never saves a vote. The cases use it.
+    Heavy,
+    /// Validators 0, 1 and 2 hold 30%, 25% and 15%, and the others share 30%: no one holds 2/3, the first two
+    /// together do not, the first three do. The scenarios use it.
+    Spread,
+}
+
+impl Weights {
+    /// Validator `i`'s weight in a set of `n`.
+    pub fn of(self, i: usize, n: usize) -> u64 {
+        match self {
+            Weights::Heavy if i == 0 => 3 * GENESIS_WEIGHT * (n as u64 - 1),
+            Weights::Heavy => GENESIS_WEIGHT,
+            Weights::Spread => {
+                let others = n as u64 - 3;
+                match i {
+                    0 => 30 * others * GENESIS_WEIGHT,
+                    1 => 25 * others * GENESIS_WEIGHT,
+                    2 => 15 * others * GENESIS_WEIGHT,
+                    _ => 30 * GENESIS_WEIGHT,
+                }
+            }
+        }
+    }
+}
 
 pub fn seed(label: &str) -> [u8; 32] {
     Sha256::digest(format!("evernode elector check: {label}")).into()
@@ -69,15 +98,32 @@ pub struct Ctx {
     pub basechain: MsgAddressInt,
     /// the baseline's code, which `upgrade_code` cases install
     pub baseline: Cell,
+    /// how the test validators weigh in the sets the suite publishes
+    pub weights: Weights,
     /// p15's `validators_elected_for` and p16's `max_main_validators`, for the suite's own sets
     elected_for: u32,
     main: u16,
 }
 
 impl Ctx {
+    /// A context without a network, for the rules' own tests.
+    #[cfg(test)]
+    pub fn for_test(weights: Weights) -> Result<Self> {
+        Ok(Self {
+            validators: validators(),
+            stranger: masterchain(&UInt256::from([0xcd; 32]))?,
+            zero: masterchain(&UInt256::default())?,
+            basechain: MsgAddressInt::with_standart(None, 0, UInt256::from(seed("basechain wallet")).into())?,
+            baseline: Cell::default(),
+            weights,
+            elected_for: 1_200,
+            main: 100,
+        })
+    }
+
     /// The test validators as a set the elector did not elect, valid from `since`: the genesis set's weights.
     pub fn set_from(&self, since: u32) -> Result<Cell> {
-        validator_set(&self.validators, since, self.elected_for, self.main)
+        validator_set(&self.validators, since, self.elected_for, self.main, self.weights)
     }
 }
 
@@ -177,12 +223,11 @@ fn genesis_data() -> Result<Cell> {
 
 /// A validator set of the 40 test validators (`validators_ext#12`, every entry `validator_addr#73`) from
 /// `since`, for as long as param 15 elects a set for. The genesis set is one, from time 1,000,000.
-fn validator_set(validators: &[Validator], since: u32, elected_for: u32, main: u16) -> Result<Cell> {
+fn validator_set(validators: &[Validator], since: u32, elected_for: u32, main: u16, weights: Weights) -> Result<Cell> {
     let mut list = HashmapE::with_bit_len(16);
-    let others = GENESIS_WEIGHT * (validators.len() as u64 - 1);
     let mut total = 0;
     for v in validators {
-        let weight = if v.i == 0 { 3 * others } else { GENESIS_WEIGHT };
+        let weight = weights.of(v.i, validators.len());
         total += weight;
         let mut d = BuilderData::new();
         d.append_u8(0x73)?.append_u32(0x8e81278a)?.append_raw(v.public.as_slice(), 256)?.append_u64(weight)?.append_raw(v.adnl.as_slice(), 256)?;
@@ -209,6 +254,110 @@ fn set_since(set: &Cell) -> Result<u32> {
     s.get_next_u32()
 }
 
+/// What drives the sandbox through a transition: the state builder, which keeps nothing, or a scenario's
+/// recorder, which keeps every run.
+pub trait Driver {
+    fn sandbox(&mut self) -> &mut Sandbox;
+    fn run(&mut self, input: &Input) -> Result<Run>;
+}
+
+/// The state builder's driver.
+struct Quiet<'a>(&'a mut Sandbox);
+
+impl Driver for Quiet<'_> {
+    fn sandbox(&mut self) -> &mut Sandbox {
+        self.0
+    }
+
+    fn run(&mut self, input: &Input) -> Result<Run> {
+        self.0.run(input, false)
+    }
+}
+
+/// A state is made of blocks that all succeed.
+fn must(runs: Vec<Run>) -> Result<()> {
+    match runs.iter().find(|run| !run.success) {
+        Some(run) => bail!("a transaction fails with exit code {}", run.exit),
+        None => Ok(()),
+    }
+}
+
+/// A block: the elector's tick, the fees, then the messages in order.
+pub fn block(ctx: &Ctx, d: &mut impl Driver, inputs: Vec<Input>) -> Result<Vec<Run>> {
+    let fees = Input::Message { src: Box::new(ctx.zero.clone()), value: FEES, body: messages::empty()?, bounced: false };
+    [Input::Tick, fees].iter().chain(&inputs).map(|input| d.run(input)).collect()
+}
+
+/// The elections begin: a block at the genesis set's end less `elections_start_before`.
+pub fn open_election(ctx: &Ctx, d: &mut impl Driver) -> Result<Vec<Run>> {
+    let [elected_for, begin_before, ..] = timing(d.sandbox())?;
+    d.sandbox().now = GENESIS + elected_for - begin_before;
+    block(ctx, d, vec![])
+}
+
+/// The first `n` validators' bids, in one block 60 s on.
+pub fn bid(ctx: &Ctx, d: &mut impl Driver, n: usize) -> Result<Vec<Run>> {
+    let stake_at = storage(d.sandbox())?.elect()?.elect_at;
+    d.sandbox().now += BLOCK;
+    let mut inputs = Vec::new();
+    for v in &ctx.validators[..n] {
+        let bid = Bid { wallet: v.wallet.clone(), stake_at, max_factor: MAX_FACTOR, query: 1000 + v.i as u64, signature_bits: 512, forged: false };
+        inputs.push(Input::Message { src: Box::new(masterchain(&v.wallet)?), value: v.stake + EVER, body: messages::new_stake(v, &bid)?, bounced: false });
+    }
+    block(ctx, d, inputs)
+}
+
+/// The elections' end: the time moves to `elect_close`.
+pub fn close(d: &mut impl Driver) -> Result<()> {
+    let close = storage(d.sandbox())?.elect()?.elect_close;
+    d.sandbox().now = close;
+    Ok(())
+}
+
+/// The config contract's answer to the set the elector sent it: accepted, and published as param 36, or
+/// rejected.
+pub fn answer_set(d: &mut impl Driver, accepted: bool) -> Result<Vec<Run>> {
+    let set = new_set(d.sandbox())?;
+    let elect_at = storage(d.sandbox())?.elect()?.elect_at;
+    let op = if accepted { messages::CONFIG_ACCEPTED } else { messages::CONFIG_REJECTED };
+    let answer = Input::Message { src: Box::new(d.sandbox().config.clone()), value: EVER, body: messages::query(op, elect_at as u64)?, bounced: false };
+    let run = d.run(&answer)?;
+    if accepted {
+        d.sandbox().set_param(36, Some(&set))?;
+    }
+    Ok(vec![run])
+}
+
+/// The set's start: the config contract moves param 36 to param 34, then a block.
+pub fn start_set(ctx: &Ctx, d: &mut impl Driver) -> Result<Vec<Run>> {
+    activate(d.sandbox())?;
+    block(ctx, d, vec![])
+}
+
+/// 60 s on, the config contract publishes a set the elector did not elect, then a block.
+pub fn retire(ctx: &Ctx, d: &mut impl Driver) -> Result<Vec<Run>> {
+    let sb = d.sandbox();
+    sb.now += BLOCK;
+    let set = ctx.set_from(sb.now)?;
+    sb.set_param(34, Some(&set))?;
+    block(ctx, d, vec![])
+}
+
+/// The time moves to the suite's election's `unfreeze_at`.
+pub fn unfreeze_due(d: &mut impl Driver) -> Result<()> {
+    let at = storage(d.sandbox())?.election()?.unfreeze_at;
+    d.sandbox().now = at;
+    Ok(())
+}
+
+/// A complaint against validator `target` at its price (`complaint_fine`), from anyone.
+pub fn file_complaint(ctx: &Ctx, d: &mut impl Driver, target: usize) -> Result<Vec<Run>> {
+    let fine = complaint_fine(ctx, d.sandbox())?;
+    let body = complaint_against(ctx, d.sandbox(), target, fine)?;
+    let value = complaint_price(d.sandbox(), &body)?;
+    Ok(vec![d.run(&Input::Message { src: Box::new(ctx.stranger.clone()), value, body, bounced: false })?])
+}
+
 pub struct States {
     pub ctx: Ctx,
     genesis: Sandbox,
@@ -218,13 +367,13 @@ pub struct States {
 impl States {
     /// The genesis state under the network's params (`params`, with `config` the config contract's
     /// account), the baseline's `code` at param 1's address, and params 34 and 36 the suite's own.
-    pub fn new(params: Cell, config: UInt256, code: Cell) -> Result<Self> {
+    pub fn new(params: Cell, config: UInt256, code: Cell, weights: Weights) -> Result<Self> {
         let validators = validators();
         let params = ConfigParams::with_address_and_params(config, Some(params));
         let mut sb = Sandbox::new(params, code.clone(), genesis_data()?, BALANCE, GENESIS)?;
         let [elected_for, ..] = timing(&sb)?;
         let main = SliceData::load_cell(sb.param(16)?.context("no config param 16")?)?.get_next_u16()?.max(1);
-        let set = validator_set(&validators, GENESIS, elected_for, main)?;
+        let set = validator_set(&validators, GENESIS, elected_for, main, weights)?;
         sb.set_param(34, Some(&set))?;
         sb.set_param(36, None)?;
         let ctx = Ctx {
@@ -233,6 +382,7 @@ impl States {
             zero: masterchain(&UInt256::default())?,
             basechain: MsgAddressInt::with_standart(None, 0, UInt256::from(seed("basechain wallet")).into())?,
             baseline: code,
+            weights,
             elected_for,
             main,
         };
@@ -256,88 +406,75 @@ impl States {
             // the first tick records the genesis set as the current one
             GenesisRecorded => {
                 let mut sb = self.get(Genesis)?;
-                self.block(&mut sb, vec![])?;
+                must(block(&self.ctx, &mut Quiet(&mut sb), vec![])?)?;
                 sb
             }
             ElectionOpen => {
                 let mut sb = self.get(GenesisRecorded)?;
-                let [elected_for, begin_before, ..] = timing(&sb)?;
-                sb.now = GENESIS + elected_for - begin_before;
-                self.block(&mut sb, vec![])?;
+                must(open_election(&self.ctx, &mut Quiet(&mut sb))?)?;
                 storage(&sb)?.elect().context("the elector announced no election")?;
                 sb
             }
             StakesIn => self.bids(VALIDATORS)?,
             ElectionsClosed => {
                 let mut sb = self.get(StakesIn)?;
-                sb.now = storage(&sb)?.elect()?.elect_close;
+                close(&mut Quiet(&mut sb))?;
                 sb
             }
             ElectionsFinished => {
                 let mut sb = self.get(ElectionsClosed)?;
-                self.block(&mut sb, vec![])?;
+                must(block(&self.ctx, &mut Quiet(&mut sb), vec![])?)?;
                 ensure!(sb.to_config.len() == 1, "the elections sent no validator set to the config contract");
                 sb
             }
             // the config contract accepts the set and publishes it as param 36
             SetInstalled => {
                 let mut sb = self.get(ElectionsFinished)?;
-                let set = new_set(&sb)?;
-                let elect_at = storage(&sb)?.elect()?.elect_at;
-                let answer = Input::Message { src: Box::new(sb.config.clone()), value: EVER, body: messages::query(messages::CONFIG_ACCEPTED, elect_at as u64)?, bounced: false };
-                sb.run(&answer, false)?;
-                sb.set_param(36, Some(&set))?;
+                answer_set(&mut Quiet(&mut sb), true)?;
                 sb
             }
             SetKnown => {
                 let mut sb = self.get(SetInstalled)?;
-                self.block(&mut sb, vec![])?;
+                must(block(&self.ctx, &mut Quiet(&mut sb), vec![])?)?;
                 ensure!(storage(&sb)?.elect.is_none(), "the elector did not see its set installed");
                 sb
             }
             // the set's start: the config contract moves param 36 to param 34
             SetActive => {
                 let mut sb = self.get(SetKnown)?;
-                activate(&mut sb)?;
-                self.block(&mut sb, vec![])?;
+                must(start_set(&self.ctx, &mut Quiet(&mut sb))?)?;
                 ensure!(storage(&sb)?.active_id != 0, "the elector did not record its set as the active one");
                 sb
             }
             // the config contract publishes a set the elector did not elect
             SetRetired => {
                 let mut sb = self.get(SetActive)?;
-                sb.now += BLOCK;
-                sb.set_param(34, Some(&self.ctx.set_from(sb.now)?))?;
-                self.block(&mut sb, vec![])?;
+                must(retire(&self.ctx, &mut Quiet(&mut sb))?)?;
                 ensure!(storage(&sb)?.active_id == 0, "the elector did not retire its set");
                 sb
             }
             UnfreezeDue => {
                 let mut sb = self.get(SetRetired)?;
-                sb.now = storage(&sb)?.election()?.unfreeze_at;
+                unfreeze_due(&mut Quiet(&mut sb))?;
                 sb
             }
             // the config contract rejects the set, which credits every stake back
             StakesCredited => {
                 let mut sb = self.get(ElectionsFinished)?;
-                let elect_at = storage(&sb)?.elect()?.elect_at;
-                let answer = Input::Message { src: Box::new(sb.config.clone()), value: EVER, body: messages::query(messages::CONFIG_REJECTED, elect_at as u64)?, bounced: false };
-                sb.run(&answer, false)?;
+                answer_set(&mut Quiet(&mut sb), false)?;
                 sb
             }
             // A complaint against validator 5 at its price (`complaint_fine`), while the elected set is published but the genesis
             // set still current: votes then count the genesis set's weights.
             ComplaintFiled => {
                 let mut sb = self.get(SetInstalled)?;
-                let body = complaint_against(&self.ctx, &sb, 5, complaint_fine(&self.ctx, &sb)?)?;
-                let value = complaint_price(&sb, &body)?;
-                let run = sb.run(&Input::Message { src: Box::new(self.ctx.stranger.clone()), value, body, bounced: false }, false)?;
-                ensure!(run.answer() == Some(0xf2676350), "the elector refused the complaint");
+                let runs = file_complaint(&self.ctx, &mut Quiet(&mut sb), 5)?;
+                ensure!(runs[0].answer() == Some(0xf2676350), "the elector refused the complaint");
                 sb
             }
             EmptyClosed => {
                 let mut sb = self.get(ElectionOpen)?;
-                sb.now = storage(&sb)?.elect()?.elect_close;
+                close(&mut Quiet(&mut sb))?;
                 sb
             }
             // one bid fewer than param 16's minimum number of validators
@@ -351,12 +488,12 @@ impl States {
                     "param 16's minimum number of validators is {min}: the suite needs 2 to {VALIDATORS}"
                 );
                 let mut sb = self.bids(min - 1)?;
-                sb.now = storage(&sb)?.elect()?.elect_close;
+                close(&mut Quiet(&mut sb))?;
                 sb
             }
             ElectionsFailed => {
                 let mut sb = self.get(FewBidsClosed)?;
-                self.block(&mut sb, vec![])?;
+                must(block(&self.ctx, &mut Quiet(&mut sb), vec![])?)?;
                 sb
             }
             // edited: no message removes the active election from the past ones
@@ -382,27 +519,13 @@ impl States {
     /// The election open, then the first `n` validators' bids, in one block.
     fn bids(&mut self, n: usize) -> Result<Sandbox> {
         let mut sb = self.get(State::ElectionOpen)?;
-        let stake_at = storage(&sb)?.elect()?.elect_at;
-        sb.now += BLOCK;
-        let mut inputs = Vec::new();
-        for v in &self.ctx.validators[..n] {
-            let bid = Bid { wallet: v.wallet.clone(), stake_at, max_factor: MAX_FACTOR, query: 1000 + v.i as u64, signature_bits: 512, forged: false };
-            inputs.push(Input::Message { src: Box::new(masterchain(&v.wallet)?), value: v.stake + EVER, body: messages::new_stake(v, &bid)?, bounced: false });
-        }
-        self.block(&mut sb, inputs)?;
+        must(bid(&self.ctx, &mut Quiet(&mut sb), n)?)?;
         Ok(sb)
     }
 
-    /// A block: the elector's tick, the fees, then the messages in order; each must succeed.
-    fn block(&self, sb: &mut Sandbox, inputs: Vec<Input>) -> Result<()> {
-        let fees = Input::Message { src: Box::new(self.ctx.zero.clone()), value: FEES, body: messages::empty()?, bounced: false };
-        for input in [Input::Tick, fees].iter().chain(&inputs) {
-            let run = sb.run(input, false)?;
-            if !run.success {
-                bail!("a transaction fails with exit code {}", run.exit);
-            }
-        }
-        Ok(())
+    /// The genesis state: the scenarios start from it.
+    pub fn genesis(&self) -> Sandbox {
+        self.genesis.clone()
     }
 }
 
