@@ -49,7 +49,7 @@ Checks the change against the contract's rules, shows it and its price, dry-runs
 - Warns when the elections for the next round have closed: an unwon round costs one allowed loss.
 - With `-n`, it takes the node's election lock only after you answer, for the payment. While a scheduled election run holds it, nothing is paid: propose again when the run finishes.
 - A wallet file, and the key files it names, must be readable by their owner only. It is read where it is, never copied.
-- `--elector-code bundled` compiles the elector evernode ships, and a directory compiles a FunC folder of the same layout, in its tools image, which needs Docker. No code hash is pinned: `vote check-elector` ties the code to a proposal hash.
+- `--elector-code bundled` compiles the elector evernode ships, and a directory compiles a FunC folder of the same layout, in its tools image, which needs Docker. No code hash is pinned: `vote review-elector` ties the code to a proposal hash.
 
 ## See also
 

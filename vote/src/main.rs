@@ -249,10 +249,12 @@ enum Cmd {
         #[arg(long, default_value_t = 3)]
         validators: usize,
     },
-    /// Check that a proposal hash is the elector code given here, simulating the proposal locally as `propose`
-    /// builds it; name the current elector, read from a node's own state or through the endpoint; and run the
-    /// elector test suite on both, under the network's params
-    CheckElector {
+    /// Review an elector upgrade: check that a proposal hash is the elector code given here, simulating the
+    /// proposal locally as `propose` builds it; name the current elector, read from a node's own state or
+    /// through the endpoint; and run the elector test suite on both, under the network's params
+    // check-elector is the command's earlier name, which the voting guide gave validators.
+    #[command(alias = "check-elector")]
+    ReviewElector {
         #[arg(long)]
         net: PathBuf,
         /// the elector code to check (BOC: base64, or @file)
@@ -520,7 +522,7 @@ fn main() -> Result<()> {
             };
             report::simulate(&cfg, &plan, validators, elector)?;
         }
-        Cmd::CheckElector { net, elector_code, elector_data, proposal, node, source } => {
+        Cmd::ReviewElector { net, elector_code, elector_data, proposal, node, source } => {
             let net = Net::load(&net)?;
             let data = match elector_data {
                 Some(data) => proposal::load_boc(&data)?,
@@ -716,7 +718,7 @@ mod tests {
     /// refuses, and names `evernode vote`. Run directly, it shows them.
     #[test]
     fn the_help_under_evernode_leaves_out_what_evernode_sets_or_refuses() {
-        for subcommand in ["propose", "cast", "run", "burn", "status", "simulate", "param", "check-elector", "mint-wallet", "burn-key"] {
+        for subcommand in ["propose", "cast", "run", "burn", "status", "simulate", "param", "review-elector", "mint-wallet", "burn-key"] {
             let shown = help(true, subcommand);
             for option in ["--net", "--lock", "--from", "--secret"] {
                 assert!(!shown.contains(option), "{subcommand} shows {option} under evernode:\n{shown}");
@@ -726,5 +728,18 @@ mod tests {
         let direct = help(false, "propose");
         assert!(["--net <NET>", "--from <FROM>", "--lock <FILE>"].iter().all(|o| direct.contains(o)), "{direct}");
         assert!(help(false, "mint-wallet").contains("--secret <SECRET>"));
+    }
+
+    /// The voting guide gave validators `check-elector`: the earlier name still runs the review, and no help
+    /// lists it.
+    #[test]
+    fn the_earlier_name_of_review_elector_still_runs_it() {
+        for name in ["review-elector", "check-elector"] {
+            let parsed = Cli::try_parse_from(["evernode-vote", name, "--net", "net.json", "--elector-code", "@code.boc", "--proposal", "00"]);
+            assert!(matches!(parsed.map(|cli| cli.cmd), Ok(Cmd::ReviewElector { .. })), "{name}");
+        }
+        let mut cmd = command(false);
+        cmd.build();
+        assert!(!cmd.render_help().to_string().contains("check-elector"));
     }
 }

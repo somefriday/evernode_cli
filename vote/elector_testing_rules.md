@@ -1,6 +1,6 @@
 # Elector testing rules
 
-These rules cover the elector test suite that `evernode vote check-elector` runs: what a case is, how its state
+These rules cover the elector test suite that `evernode vote review-elector` runs: what a case is, how its state
 and input are made, what is compared and reported, and how the suite grows. Follow them when you add, change or
 remove a case, so that anyone can rebuild the suite and get the same results. The code is in
 [src/elector_check/](src/elector_check/).
@@ -9,14 +9,14 @@ The wording rules of [docs/rules.md](../docs/rules.md) apply: plain words, prese
 
 ## What the suite tests
 
-- **The baseline** is the elector code the network runs. `check-elector` reads it from the validator's own node
+- **The baseline** is the elector code the network runs. `review-elector` reads it from the validator's own node
   (with `-n`) or through the GraphQL endpoint, together with the network's config, and trusts it as it is: no hash
   is pinned for it.
 - **The reference** is the code the cases were written for: `3f9e354f…`, Everscale mainnet's elector on
   2026-12-05, TON's `9f008b1` with Everscale's changes. Its branches make the inventory. No copy of it is kept:
   the suite runs on the elector the network runs.
 - **The candidate** is the code under review: evernode's elector folder (`--elector-code bundled`, the default) or
-  another folder of the same layout, which `check-elector` compiles with evernode's FunC toolchain.
+  another folder of the same layout, which `review-elector` compiles with evernode's FunC toolchain.
 - **Each case runs twice from the same state.** An `upgrade_code` message from config param 0's address, as an
   accepted vote sends it, installs the code with the proposal's data: the baseline's own code in the first run, the
   candidate in the second. Then the case's input runs. Only the code differs between the two runs; the storage, the
@@ -236,5 +236,5 @@ them reviewed.
 
 ```bash
 cd vote && cargo test --release elector         # the suite's unit tests: names, the comparison, the report's words
-sudo evernode vote check-elector -n validator01 --proposal HASH   # today's elector against evernode's (--elector-code DIR: another)
+sudo evernode vote review-elector -n validator01 --proposal HASH   # today's elector against evernode's (--elector-code DIR: another)
 ```

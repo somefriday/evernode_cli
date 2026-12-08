@@ -14,7 +14,7 @@ Two parts do the work.
 The operator's procedure is in [voting_instruction.md](../../voting_instruction.md). The engine
 reaches the chain through a GraphQL endpoint: mainnet's public one,
 `https://mainnet.evercloud.dev/graphql` (`arguments.DEFAULT_ENDPOINT`), unless the operator names
-another with `--endpoint`. Only `check-elector -n` reads through a node's console.
+another with `--endpoint`. Only `review-elector -n` reads through a node's console.
 
 ## How evernode runs the engine
 
@@ -37,7 +37,7 @@ Code: `voting.handle_vote`, `voting.run_engine`.
    ([VOTE-1](properties.md#vote-1)).
 6. Refuse `--pay-from` with any command but `propose`. Refuse `propose` with both `-n` and
    `--pay-from`, and with neither unless `--dry-run` ([VOTE-2](properties.md#vote-2)).
-7. `check-elector` goes on in [Check an elector](#check-an-elector).
+7. `review-elector` goes on in [Review an elector upgrade](#review-an-elector-upgrade).
 8. Write the *description*: the endpoint and the nodes that vote.
    - The endpoint is `--endpoint`, else mainnet's public one. An empty `--endpoint` is refused. A
      command that sends (`propose`, `cast`, `run`, `burn`) names the default before the engine
@@ -59,7 +59,7 @@ Code: `voting.handle_vote`, `voting.run_engine`.
    - The compile mounts nothing and prints only the code (`voting.ELECTOR_COMPILE`), so it also works
      with a Docker daemon that does not share evernode's filesystem.
    - evernode prints no code hash. The engine prints the hash of the code it is given: on its
-     `change` line, and on check-elector's `candidate` line.
+     `change` line, and on review-elector's `candidate` line.
    - The engine gets the code as `@FILE`, in a temporary directory that is removed when the engine
      ends.
 10. Start the engine with `--net /dev/fd/N` and write the description into that pipe
@@ -69,9 +69,9 @@ Code: `voting.handle_vote`, `voting.run_engine`.
 
 `vote status` run as root adds the proposals joined on this host.
 
-## Check an elector
+## Review an elector upgrade
 
-Command: [`vote check-elector`](../vote/check-elector.md). Code: `voting.check_elector`,
+Command: [`vote review-elector`](../vote/review-elector.md). Code: `voting.review_elector`,
 `voting.console_node`; in the engine, `vote/src/elector_check/`. The suite's rules are in
 [elector_testing_rules.md](../../vote/elector_testing_rules.md).
 

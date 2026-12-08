@@ -1,13 +1,13 @@
-# evernode vote check-elector
+# evernode vote review-elector
 
-Check that a proposal installs the bundled elector's code, name the current elector, and show what the change
-does.
+Review an elector upgrade before voting: check that a proposal installs the bundled elector's code, name the
+current elector, and show what the change does.
 
 ## Example
 
 ```bash
-sudo evernode vote check-elector -n validator01 --proposal HASH
-evernode vote check-elector --elector-code ./my-elector --proposal HASH
+sudo evernode vote review-elector -n validator01 --proposal HASH
+evernode vote review-elector --elector-code ./my-elector --proposal HASH
 ```
 
 ```
@@ -92,6 +92,7 @@ does, `new:` what the candidate does, and `storage` names the fields of the elec
 - On a terminal, rows and cases that change a result or a message are red, and those that change storage alone are yellow. `NO_COLOR` turns colour off; the words say the same.
 - With `-n` it needs root and the node's running container: it reads through the node's console, so no key and no endpoint are used. `-n` with `--endpoint` and `--all` are refused.
 - Exit code 1 when a line fails. `CHANGED` is not a failure: whether a change is wanted is the reader's judgement.
+- `check-elector`, the command's earlier name, still runs it.
 
 ## See also
 

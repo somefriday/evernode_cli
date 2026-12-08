@@ -213,14 +213,14 @@ class VoteGroupTests(unittest.TestCase):
             self.assertIn("The bundled elector did not compile", err)
             self.assertEqual(self.calls(), [])
 
-    def test_check_elector_compiles_the_bundled_elector_and_reads_through_the_endpoint(self):
+    def test_review_elector_compiles_the_bundled_elector_and_reads_through_the_endpoint(self):
         with patch("evernode.compilers.func.build_image", return_value=("local/evernode-elector-tools:x", True)) as build, \
                 patch("evernode.compilers.run", side_effect=self.elector_compile()):
-            code, err = self.vote("check-elector", "--proposal", PROPOSAL)
+            code, err = self.vote("review-elector", "--proposal", PROPOSAL)
         self.assertEqual(code, 0, err)
         build.assert_called_once_with("elector", voting.ELECTOR_SOURCE)
         [call] = self.calls()
-        self.assertEqual(call["argv"][:2], ["check-elector", "--net"])
+        self.assertEqual(call["argv"][:2], ["review-elector", "--net"])
         self.assertEqual(call["argv"][3], "--elector-code")
         self.assertRegex(call["argv"][4], r"^@.+/elector\.boc$")
         self.assertEqual(call["argv"][5:], ["--proposal", PROPOSAL, "--source", "bundled elector"])
@@ -228,17 +228,30 @@ class VoteGroupTests(unittest.TestCase):
         # It reads only, so the default endpoint is not announced; the engine's lines name the code.
         self.assertEqual(err, "")
 
-    def test_check_elector_reads_a_managed_node_through_its_console(self):
+    def test_the_earlier_name_check_elector_still_runs_the_review(self):
+        """The voting guide gave validators check-elector; the help lists review-elector only."""
+        with patch("evernode.compilers.func.build_image", return_value=("local/evernode-elector-tools:x", True)), \
+                patch("evernode.compilers.run", side_effect=self.elector_compile()):
+            code, err = self.vote("check-elector", "--proposal", PROPOSAL)
+        self.assertEqual(code, 0, err)
+        [call] = self.calls()
+        self.assertEqual(call["argv"][:2], ["review-elector", "--net"])
+        with contextlib.redirect_stdout(io.StringIO()) as shown, self.assertRaises(SystemExit):
+            arguments.build_argument_parser().parse_args(["vote", "--help"])
+        self.assertIn("review-elector", shown.getvalue())
+        self.assertNotIn("check-elector", shown.getvalue())
+
+    def test_review_elector_reads_a_managed_node_through_its_console(self):
         state, store = self.managed_node()
         container = configuration.node_container_name(store.load_node_config.return_value)
         with patch("evernode.voting.storage.NodeStateStore", return_value=store), \
                 patch("evernode.voting.docker.inspect_container", return_value={"State": {"Status": "running"}}), \
                 patch("evernode.compilers.func.build_image", return_value=("local/evernode-elector-tools:x", True)), \
                 patch("evernode.compilers.run", side_effect=self.elector_compile()):
-            code, err = self.vote("check-elector", "-n", "validator01", "--proposal", PROPOSAL, euid=0)
+            code, err = self.vote("review-elector", "-n", "validator01", "--proposal", PROPOSAL, euid=0)
             stopped = patch("evernode.voting.docker.inspect_container", return_value={"State": {"Status": "exited"}})
             with stopped:
-                down, down_err = self.vote("check-elector", "-n", "validator01", "--proposal", PROPOSAL, euid=0)
+                down, down_err = self.vote("review-elector", "-n", "validator01", "--proposal", PROPOSAL, euid=0)
         self.assertEqual(code, 0, err)
         [call] = self.calls()
         self.assertEqual(call["argv"][-4:], ["--node", "validator01", "--source", "bundled elector"])
@@ -249,13 +262,13 @@ class VoteGroupTests(unittest.TestCase):
         self.assertEqual(down, 1)
         self.assertIn("validator01's container is not running", down_err)
 
-    def test_check_elector_refusals_come_before_the_engine_runs(self):
+    def test_review_elector_refusals_come_before_the_engine_runs(self):
         cases = [
-            (["check-elector", "--proposal", PROPOSAL, "--elector-code", "@code.boc"], "A BOC is refused"),
-            (["check-elector", "--all", "--proposal", PROPOSAL], "reads one node"),
-            (["check-elector", "-n", "validator01", "--endpoint", "u", "--proposal", PROPOSAL], "not both"),
-            (["check-elector", "-n", "validator01", "--proposal", PROPOSAL], "sudo evernode vote check-elector"),
-            (["check-elector", "--pay-from", "w.json", "--proposal", PROPOSAL], "--pay-from pays only with propose"),
+            (["review-elector", "--proposal", PROPOSAL, "--elector-code", "@code.boc"], "A BOC is refused"),
+            (["review-elector", "--all", "--proposal", PROPOSAL], "reads one node"),
+            (["review-elector", "-n", "validator01", "--endpoint", "u", "--proposal", PROPOSAL], "not both"),
+            (["review-elector", "-n", "validator01", "--proposal", PROPOSAL], "sudo evernode vote review-elector"),
+            (["review-elector", "--pay-from", "w.json", "--proposal", PROPOSAL], "--pay-from pays only with propose"),
         ]
         for argv, message in cases:
             with self.subTest(argv=argv):

@@ -21,7 +21,7 @@ Docker, only an endpoint and the keys named on the command line. The one
 exception is an --elector-code folder, bundled or a validator's own, which
 compiles in its tools image.
 
-check-elector compiles such a folder, simulates its proposal locally, reads
+review-elector compiles such a folder, simulates its proposal locally, reads
 the current elector (from a managed node's own state through its console with
 -n, else through the endpoint), and runs the elector test suite on both.
 """
@@ -43,7 +43,7 @@ from .compilers import func
 
 ENGINE = "evernode-vote"
 # The engine release this module speaks to; vote/Cargo.toml has the same version.
-ENGINE_VERSION = "0.2.13"
+ENGINE_VERSION = "0.2.14"
 # Set on every engine run: the engine's help then leaves out --net, --lock, --from and
 # --secret, which evernode sets itself or refuses (REFUSED_OPTIONS).
 ENGINE_WRAPPED = "EVERNODE_VOTE_WRAPPED"
@@ -65,11 +65,14 @@ REFUSED_OPTIONS = {
 # is pinned for it: a validator may replace the source.
 BUNDLED = "bundled"
 ELECTOR_SOURCE = configuration.VENDOR_DIRECTORY / "elector"
-CHECK_ELECTOR = "check-elector"
+REVIEW_ELECTOR = "review-elector"
+# Its earlier name, which the voting guide gave validators: still accepted.
+EARLIER_NAMES = {"check-elector": REVIEW_ELECTOR}
 
 
 def handle_vote(args):
     """Run one engine command for evernode vote; return its exit code."""
+    args.command = EARLIER_NAMES.get(args.command, args.command)
     for option, reason in REFUSED_OPTIONS.items():
         if any(item == option or item.startswith(option + "=") for item in args.args):
             raise process.OperationError(f"{option}: {reason}")
@@ -112,8 +115,8 @@ def handle_vote(args):
     # A relay is a wallet file too: its key spends what carries every vote.
     if any(item == "--relay" or item.startswith("--relay=") for item in rest):
         require_private_wallet(Path(wallet_file(rest, "--relay")))
-    if args.command == CHECK_ELECTOR:
-        return check_elector(args, options, rest)
+    if args.command == REVIEW_ELECTOR:
+        return review_elector(args, options, rest)
     endpoint = vote_endpoint(options, sends=args.command in SENDING_COMMANDS)
     net = {"endpoint": endpoint, "nodes": []}
     store = None
@@ -211,8 +214,8 @@ def compiled_elector_code(rest, cleanup):
     return rest, name
 
 
-def check_elector(args, options, rest):
-    """check-elector: a proposal hash against the code an elector folder compiles to, the current elector, and
+def review_elector(args, options, rest):
+    """review-elector: a proposal hash against the code an elector folder compiles to, the current elector, and
     what the change does.
 
     The folder is the bundled elector unless --elector-code names another; a BOC is
@@ -223,20 +226,20 @@ def check_elector(args, options, rest):
     current elector and on the folder's code, under the network's params.
     """
     if options.all:
-        raise process.OperationError("check-elector reads one node: -n NAME, or the endpoint without -n")
+        raise process.OperationError("review-elector reads one node: -n NAME, or the endpoint without -n")
     if not any(item == "--elector-code" or item.startswith("--elector-code=") for item in rest):
         rest = ["--elector-code", BUNDLED, *rest]
     if elector_folder(rest) is None:
         raise process.OperationError(
-            "check-elector compiles the elector it checks: --elector-code bundled, the default, or a "
+            "review-elector compiles the elector it checks: --elector-code bundled, the default, or a "
             "folder of the same layout. A BOC is refused: nothing would tie it to a source"
         )
     net = {"nodes": []}
     if options.name:
         if options.endpoint is not None:
-            raise process.OperationError("check-elector reads the node (-n) or an endpoint (--endpoint), not both")
+            raise process.OperationError("review-elector reads the node (-n) or an endpoint (--endpoint), not both")
         if os.geteuid() != 0:
-            raise process.OperationError("Use sudo evernode vote check-elector with -n: managed nodes are root's")
+            raise process.OperationError("Use sudo evernode vote review-elector with -n: managed nodes are root's")
         net["nodes"].append(console_node(storage.NodeStateStore(args.state_dir), options.name))
         rest = [*rest, "--node", options.name]
     else:
@@ -244,7 +247,7 @@ def check_elector(args, options, rest):
     engine = find_engine()
     with contextlib.ExitStack() as cleanup:
         rest, source = compiled_elector_code(rest, cleanup)
-        return run_engine(engine, CHECK_ELECTOR, [*rest, "--source", source], net)
+        return run_engine(engine, REVIEW_ELECTOR, [*rest, "--source", source], net)
 
 
 def console_node(store, name):
@@ -252,7 +255,7 @@ def console_node(store, name):
     container = configuration.node_container_name(store.load_node_config(name))
     obj = docker.inspect_container(container)
     if not obj or obj["State"]["Status"] != "running":
-        raise process.OperationError(f"{name}'s container is not running, and check-elector reads the node through it")
+        raise process.OperationError(f"{name}'s container is not running, and review-elector reads the node through it")
     return {"name": name, "exec": ["docker", "exec", container], "console_config": configuration.NODE_CONSOLE_CONFIG}
 
 

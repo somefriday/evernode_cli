@@ -147,7 +147,7 @@ and see what the new code does differently. It reads the current elector from
 your node's own state:
 
 ```bash
-sudo evernode vote check-elector -n validator01 --proposal HASH
+sudo evernode vote review-elector -n validator01 --proposal HASH
 ```
 
 ```
@@ -161,7 +161,7 @@ tests        CHANGED  97 cases against the current elector: 93 the same, 4 chang
 A table of the cases by method follows, then each changed case in words. With
 the bundled elector, the 4 changed cases are TON's complaint fix: a complaint's
 price is checked the right way round, and votes on complaints are saved. The
-[command's page](docs/vote/check-elector.md) shows the whole report.
+[command's page](docs/vote/review-elector.md) shows the whole report.
 
 ## Vote from another machine
 

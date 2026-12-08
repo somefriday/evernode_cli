@@ -1,4 +1,4 @@
-//! `check-elector`: is a proposal the elector code checked here, which elector does it replace, and what
+//! `review-elector`: is a proposal the elector code checked here, which elector does it replace, and what
 //! does the change do?
 //!
 //! One line per check. The candidate is the code as evernode compiled it. The proposal is simulated locally
@@ -34,7 +34,7 @@ const ELECTOR_FILE: &str = "/tmp/evernode-vote-elector.boc";
 /// true when none fails. `source` says what the code was compiled from; `node` names the listed node to read
 /// the chain through.
 pub fn run(net: &Net, node: Option<&str>, change: Change, given: &HashBytes, source: Option<&str>) -> Result<bool> {
-    let Change::ElectorCode { code, data } = &change else { bail!("check-elector checks an elector upgrade") };
+    let Change::ElectorCode { code, data } = &change else { bail!("review-elector checks an elector upgrade") };
     let (code, data) = (code.clone(), data.clone());
     let code_hash = *code.repr_hash();
     let what = source.unwrap_or("the given code");

@@ -35,7 +35,7 @@ Registers the change and votes it through on a copy of the config contract's rea
 
 - Sends nothing. One change flag is required.
 - For an elector upgrade it also runs the elector's upgrade hook and says whether the elector accepts the code.
-- `--elector-code bundled` compiles the elector evernode ships, and a directory compiles a FunC folder of the same layout, in its tools image, which needs Docker. No code hash is pinned: `vote check-elector` ties the code to a proposal hash.
+- `--elector-code bundled` compiles the elector evernode ships, and a directory compiles a FunC folder of the same layout, in its tools image, which needs Docker. No code hash is pinned: `vote review-elector` ties the code to a proposal hash.
 
 ## See also
 

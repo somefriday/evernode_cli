@@ -41,7 +41,7 @@ Like `vote cast --watch`, but takes the change itself instead of its hash and st
 - The proposal must be registered already: register it with `vote propose`. Otherwise it stops with "nobody pays".
 - With `-n` or `--all` it is refused: managed nodes vote through `vote join`.
 - A `--keyring`, `--control` or `--relay` file must be readable by its owner only.
-- `--elector-code bundled` compiles the elector evernode ships, and a directory compiles a FunC folder of the same layout, in its tools image, which needs Docker. No code hash is pinned: `vote check-elector` ties the code to a proposal hash.
+- `--elector-code bundled` compiles the elector evernode ships, and a directory compiles a FunC folder of the same layout, in its tools image, which needs Docker. No code hash is pinned: `vote review-elector` ties the code to a proposal hash.
 
 ## See also
 

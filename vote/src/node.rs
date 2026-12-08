@@ -8,7 +8,7 @@
 //! The description can also come through a pipe (`--net /dev/fd/N`): evernode's `vote` group writes one
 //! with absolute paths, and its wallets in place, so that no secret is in a file or an argument.
 //!
-//! `exec` runs `console` where the node is. `check-elector --node` reads the config and the elector from the
+//! `exec` runs `console` where the node is. `review-elector --node` reads the config and the elector from the
 //! node's own state with it. With a node's `wallet`, it also serves `elect`, which keeps the local test
 //! network's validators staking: the console's `election_bid` and `recover_stake` build elector requests.
 
@@ -79,7 +79,7 @@ pub struct Node {
     /// test network only: the validator's wallet, which `elect` stakes from
     #[serde(default)]
     pub wallet: Option<PathBuf>,
-    /// command prefix that runs `console` next to the node, for `check-elector --node` and `elect`
+    /// command prefix that runs `console` next to the node, for `review-elector --node` and `elect`
     #[serde(default)]
     pub exec: Option<Vec<String>>,
     #[serde(default = "default_console_config")]

@@ -22,7 +22,7 @@ VOTE_COMMANDS = (
     "status",
     "param",
     "simulate",
-    "check-elector",
+    "review-elector",
     "propose",
     "join",
     "leave",
@@ -33,8 +33,10 @@ VOTE_COMMANDS = (
     "burn-key",
     "mint-wallet",
     "tick",
+    "check-elector",
 )
-HIDDEN_VOTE_COMMANDS = ("tick",)
+# check-elector is review-elector's earlier name: it still runs, and the help does not list it.
+HIDDEN_VOTE_COMMANDS = ("tick", "check-elector")
 DEFAULT_STATE_DIR = "/var/lib/ever-validator"
 # vote commands reach the chain here unless --endpoint names another endpoint.
 DEFAULT_ENDPOINT = "https://mainnet.evercloud.dev/graphql"
@@ -675,7 +677,7 @@ def build_vote_option_parser():
         "-n",
         "--name",
         help="This managed node (root): its validator keys vote; propose pays from "
-        "its Safe; check-elector reads the chain through its console",
+        "its Safe; review-elector reads the chain through its console",
     )
     keys.add_argument(
         "--all",

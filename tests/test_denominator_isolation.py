@@ -113,6 +113,16 @@ def _comparable(text):
     return kept
 
 
+# Commands renamed since the golden file was captured: the page is the same but for the name.
+RENAMED = {"check-elector": "review-elector"}
+
+
+def _renamed(text):
+    for old, new in RENAMED.items():
+        text = text.replace(old, new)
+    return text
+
+
 def _in_order(old, new):
     """Whether every line of OLD appears in NEW, in the same order."""
     remaining = iter(new)
@@ -236,7 +246,7 @@ class IsolationTests(unittest.TestCase):
                         f"{page} lost or changed a line",
                     )
                 else:
-                    self.assertEqual(self.now["help"][page], text)
+                    self.assertEqual(self.now["help"][page], _renamed(text))
 
     def test_the_new_name_joins_the_lists_after_nominator_and_nothing_moves(self):
         parser = build_argument_parser()
