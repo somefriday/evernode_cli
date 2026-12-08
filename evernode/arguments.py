@@ -38,7 +38,7 @@ VOTE_COMMANDS = (
 # check-elector is review-elector's earlier name: it still runs, and the help does not list it.
 HIDDEN_VOTE_COMMANDS = ("tick", "check-elector")
 # The complaint commands: the engine's, which evernode runs with the endpoint.
-COMPLAINT_COMMANDS = ("list", "show", "count", "simulate", "file", "vote")
+COMPLAINT_COMMANDS = ("list", "show", "count", "simulate", "file", "vote", "collect")
 DEFAULT_STATE_DIR = "/var/lib/ever-validator"
 # vote commands reach the chain here unless --endpoint names another endpoint.
 DEFAULT_ENDPOINT = "https://mainnet.evercloud.dev/graphql"
@@ -617,7 +617,7 @@ def build_argument_parser():
     )
     q = groups.add_parser(
         "complaint",
-        help="Complaints against validators in the elector: list, show, count a validator's blocks, simulate, file, vote",
+        help="Complaints against validators in the elector: list, show, count a validator's blocks, simulate, file, vote, collect",
         description="Runs evernode-vote complaint. Reading needs no root and no node, only an "
         "endpoint. See evernode complaint COMMAND --help.",
     )
@@ -685,16 +685,17 @@ def build_complaint_option_parser(command):
     p.add_argument(
         "--endpoint", metavar="URL", help=f"GraphQL endpoint; default: {DEFAULT_ENDPOINT}"
     )
-    if command == "file":
+    if command in ("file", "collect"):
+        verb = "Pay from" if command == "file" else "Collect for"
         payer = p.add_mutually_exclusive_group()
-        payer.add_argument("-n", "--name", help="Pay from this managed node's Safe (root)")
+        payer.add_argument("-n", "--name", help=f"{verb} this managed node's Safe (root)")
         payer.add_argument(
             "--pay-from",
             metavar="FILE",
-            help="Pay from the masterchain wallet this file describes; with no key in it, "
+            help=f"{verb} the masterchain wallet this file describes; with no key in it, "
             "its seed phrase is asked in the terminal",
         )
-        p.add_argument("--yes", action="store_true", help="Pay without asking")
+        p.add_argument("--yes", action="store_true", help="Send without asking")
     if command == "vote":
         keys = p.add_mutually_exclusive_group()
         keys.add_argument(

@@ -1,7 +1,7 @@
 # Complaints
 
 How evernode reads complaints against validators, counts a validator's blocks, plays a complaint
-on a copy of the elector, files one and votes for one. The work is the vote engine's
+on a copy of the elector, files one, votes for one and collects the rewards. The work is the vote engine's
 (`vote/src/complaint/`); evernode's `complaint` group passes it the endpoint, the keys and the
 wallets, and compiles an elector folder (`evernode/complaints.py`).
 
@@ -140,7 +140,7 @@ folder first (`voting.compiled_elector_code`).
 
 ## File a complaint
 
-Command: [`complaint file`](../complaint/file.md). Code: `complaints.file_complaint`; in the engine,
+Command: [`complaint file`](../complaint/file.md). Code: `complaints.paid`; in the engine,
 `complaint::file::file` and `complaint::file::prepare`.
 
 **Requires**
@@ -224,3 +224,29 @@ Command: [`complaint vote`](../complaint/vote.md). Code: `complaints.vote_compla
 - A vote that fails on the chain leaves the others as they are. Running it again skips the
   validators that voted.
 - A multisig relay that needs more confirmations: its transaction waits.
+
+## Collect the rewards
+
+Command: [`complaint collect`](../complaint/collect.md). Code: `complaints.paid`; in the engine,
+`complaint::collect::collect` and `complaint::collect::try_collect`.
+
+**Requires**
+
+- One wallet in the masterchain, the elector's only place for credits: the `-n` node's Safe, which
+  needs root, or a `--pay-from` file.
+
+**Logic**
+
+1. evernode names the wallet as for filing: `-n` under the node's operation lock, with the election
+   lock's path (`--lock`), or `--pay-from`.
+2. The engine reads the wallet's credit in the elector's storage. With none it says that nothing is
+   owed, and ends with nothing sent.
+3. A copy of the elector runs `recover_stake` from the wallet with 1 token, and must answer with the
+   credit (`0xf96f7324`). It prints what comes back, refuses a wallet holding under 2 tokens, and
+   asks unless `--yes`.
+4. After the answer it takes the election lock. The wallet sends `recover_stake`, and the engine
+   follows it to the elector's transaction and prints what the elector sent.
+
+**Result**
+
+- On chain: the wallet's credit paid out to it, and gone from the elector's credits.

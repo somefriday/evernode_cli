@@ -43,7 +43,7 @@ from .compilers import func
 
 ENGINE = "evernode-vote"
 # The engine release this module speaks to; vote/Cargo.toml has the same version.
-ENGINE_VERSION = "0.2.23"
+ENGINE_VERSION = "0.2.24"
 # Set on every engine run: the engine's help then leaves out --net, --lock, --from and
 # --secret, which evernode sets itself or refuses (REFUSED_OPTIONS).
 ENGINE_WRAPPED = "EVERNODE_VOTE_WRAPPED"
@@ -529,7 +529,14 @@ def require_private_wallet(path):
         require_private_file(item)
 
 
-def require_masterchain_safe(config, takes="the config contract takes payment"):
+# Why a Safe outside the masterchain cannot pay the config contract, and what to do instead.
+CONFIG_TAKES = (
+    "the config contract takes payment only from the masterchain: pay with --pay-from FILE, "
+    "a masterchain wallet's file (evernode vote mint-wallet makes one)"
+)
+
+
+def require_masterchain_safe(config, why=CONFIG_TAKES):
     """The config contract takes payment only from the masterchain, and the elector complaints."""
     configuration.require_role(config)
     # The address decides once the Safe exists: an imported DePool validator's
@@ -537,11 +544,7 @@ def require_masterchain_safe(config, takes="the config contract takes payment"):
     address = config["wallet"].get("wallet_address")
     workchain = int(address.split(":")[0]) if address else wallets.wallet_workchain(config)
     if workchain != -1:
-        raise process.OperationError(
-            f"{config['name']}'s Safe is in workchain {workchain}, and {takes} "
-            "only from the masterchain: pay with --pay-from FILE, a masterchain "
-            "wallet's file (evernode vote mint-wallet makes one)"
-        )
+        raise process.OperationError(f"{config['name']}'s Safe is in workchain {workchain}, and {why}")
 
 
 def node_safe(store, config, masterchain=True):

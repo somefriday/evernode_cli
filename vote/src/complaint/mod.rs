@@ -6,8 +6,11 @@
 //! set and start over when the set changes. The fine then leaves the stake at once: the filer is credited an
 //! eighth of it, at most eight times what filing cost, and the elector keeps the rest for later bonuses.
 
+mod collect;
 mod count;
 mod file;
+#[cfg(test)]
+mod fixtures;
 mod rule;
 mod simulate;
 mod vote;
@@ -91,6 +94,18 @@ pub enum Cmd {
         #[arg(long, value_name = "FILE")]
         lock: Option<std::path::PathBuf>,
     },
+    /// Collect what the elector owes the filing wallet: the rewards of its complaints that passed
+    Collect {
+        /// send without asking
+        #[arg(long)]
+        yes: bool,
+        /// show everything and send nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// lock this file (flock) after the answer and before sending, and send nothing if it is held
+        #[arg(long, value_name = "FILE")]
+        lock: Option<std::path::PathBuf>,
+    },
     /// Play a complaint to its end on a copy of the elector, with stand-in keys voting: nothing is sent
     Simulate {
         /// a filed complaint's hash, or its first 8 hex digits or more
@@ -129,6 +144,7 @@ pub fn run(net: &Net, cmd: Cmd) -> Result<()> {
             return file::file(net, file::Filing { validator, from, to, fine, fine_share, yes, dry_run, lock });
         }
         Cmd::Vote { hash, yes, dry_run, lock } => return vote::vote(net, vote::Voting { hash, yes, dry_run, lock }),
+        Cmd::Collect { yes, dry_run, lock } => return collect::collect(net, collect::Collecting { yes, dry_run, lock }),
         Cmd::Simulate { complaint, validator, election, fine, fine_share, elector_code } => {
             let view = View::read(net)?;
             let code = elector_code.map(|boc| crate::proposal::load_boc(&boc).and_then(|c| crate::proposal::to_ever(&c))).transpose()?;

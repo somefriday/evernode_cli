@@ -34,9 +34,9 @@ def handle_complaint(args):
         parser.print_help()
         print()
         return voting.run_engine(engine, "complaint", [args.command, "--help"])
-    net = {"endpoint": voting.vote_endpoint(options, sends=args.command in ("file", "vote")), "nodes": []}
-    if args.command == "file":
-        return file_complaint(args, options, rest, net, engine)
+    net = {"endpoint": voting.vote_endpoint(options, sends=args.command in ("file", "vote", "collect")), "nodes": []}
+    if args.command in ("file", "collect"):
+        return paid(args, options, rest, net, engine)
     if args.command == "vote":
         return vote_complaint(args, options, rest, net, engine)
     with contextlib.ExitStack() as cleanup:
@@ -44,36 +44,51 @@ def handle_complaint(args):
         return voting.run_engine(engine, "complaint", [args.command, *rest], net)
 
 
-def file_complaint(args, options, rest, net, engine):
-    """complaint file, paid from one wallet: the -n node's Safe or a --pay-from file.
+# Why a Safe outside the masterchain can neither file nor collect.
+OUTSIDE_THE_MASTERCHAIN = {
+    "file": "the elector takes complaints only from the masterchain: pay with --pay-from FILE, a "
+    "masterchain wallet's file (evernode vote mint-wallet makes one)",
+    "collect": "the elector pays credits only to the masterchain, so it owes this Safe nothing",
+}
 
-    The engine counts, builds the complaint, tries it on a copy of the elector,
-    shows it and asks, then pays. It takes the node's election lock itself, after
-    the answer and before it pays, so a question left open holds up no election run.
+
+def paid(args, options, rest, net, engine):
+    """complaint file and collect, for one wallet: the -n node's Safe or a --pay-from file.
+
+    file counts, builds the complaint, tries it on a copy of the elector, shows it
+    and asks, then pays; collect asks the elector for the wallet's credit. The
+    engine takes the node's election lock itself, after the answer and before it
+    sends, so a question left open holds up no election run.
     """
+    command = args.command
     if options.yes:
         rest = [*rest, "--yes"]
     if options.pay_from:
-        return voting.run_engine(engine, "complaint", ["file", *rest], dict(net, payer=voting.wallet_payer(Path(options.pay_from))))
+        return voting.run_engine(engine, "complaint", [command, *rest], dict(net, payer=voting.wallet_payer(Path(options.pay_from))))
     if not options.name:
-        if "--dry-run" in rest:
+        if command == "file" and "--dry-run" in rest:
             return voting.run_engine(engine, "complaint", ["file", *rest], net)
+        if command == "file":
+            raise process.OperationError(
+                "complaint file pays for the complaint: name the wallet, -n NAME for that node's Safe "
+                "or --pay-from FILE (--dry-run pays nothing)"
+            )
         raise process.OperationError(
-            "complaint file pays for the complaint: name the wallet, -n NAME for that node's Safe "
-            "or --pay-from FILE (--dry-run pays nothing)"
+            "complaint collect asks for one wallet's credit: name it, -n NAME for that node's Safe "
+            "or --pay-from FILE"
         )
     if os.geteuid() != 0:
-        raise process.OperationError("Use sudo evernode complaint file with -n: managed nodes are root's")
+        raise process.OperationError(f"Use sudo evernode complaint {command} with -n: managed nodes are root's")
     store = storage.NodeStateStore(args.state_dir)
     config = store.load_node_config(options.name)
     # A DePool validator's Safe can never file: say so before waiting for any lock.
-    voting.require_masterchain_safe(config, takes="the elector takes complaints")
+    voting.require_masterchain_safe(config, why=OUTSIDE_THE_MASTERCHAIN[command])
     voting.require_endpoint_network(store, net["endpoint"], [options.name])
     with store.acquire_operation_lock(options.name):
         safe = voting.node_safe(store, store.load_node_config(options.name))
         lock = elections.election_lock_path(store, options.name)
         storage.validate_private_path(lock.parent)
-        return voting.run_engine(engine, "complaint", ["file", *rest, "--lock", str(lock)], dict(net, payer=safe))
+        return voting.run_engine(engine, "complaint", [command, *rest, "--lock", str(lock)], dict(net, payer=safe))
 
 
 def vote_complaint(args, options, rest, net, engine):

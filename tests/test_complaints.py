@@ -108,9 +108,9 @@ class ComplaintGroupTests(unittest.TestCase):
         """A state directory with one node and its Safe's address."""
         state = self.tmp / "state"
         keys = state / "nodes" / "validator01" / "keys"
-        keys.mkdir(parents=True)
+        keys.mkdir(parents=True, exist_ok=True)
         (keys / "validator01.addr").write_text(ADDRESS + "\n")
-        (state / "nodes" / "validator01" / "node_cfg").mkdir()
+        (state / "nodes" / "validator01" / "node_cfg").mkdir(exist_ok=True)
         (state / "nodes" / "validator01" / "node_cfg" / "config.json").write_text("{}")
         store = MagicMock()
         store.node_directory.side_effect = lambda name: state / "nodes" / name
@@ -236,6 +236,41 @@ class ComplaintGroupTests(unittest.TestCase):
         source = source[: source.index("#[cfg(test)]")]
         self.assertLess(source.index("crate::confirm(&question)"), source.index("hold_lock(path)?"))
         self.assertLess(source.index("hold_lock(path)?"), source.index("carrier.transfer("))
+
+    def collect(self, *argv, euid=1000):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch("evernode.complaints.os.geteuid", return_value=euid),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = cli.main(["complaint", "collect", "--endpoint", "http://gql/graphql", *argv])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_collect_asks_for_one_wallet_s_credit(self):
+        code, out = self.collect("--dry-run")
+        self.assertEqual(code, 1)
+        self.assertIn("complaint collect asks for one wallet's credit: name it, -n NAME", out)
+        self.assertEqual(self.calls(), [])
+        state, store = self.managed_node()
+        with (
+            patch("evernode.complaints.storage.NodeStateStore", return_value=store),
+            patch("evernode.storage.validate_private_path"),
+        ):
+            code, out = self.collect("-n", "validator01", "--yes", euid=0)
+        self.assertEqual(code, 0, out)
+        [call] = self.calls()
+        self.assertEqual(call["argv"][3:5], ["collect", "--yes"])
+        self.assertEqual(call["argv"][call["argv"].index("--lock") + 1], str(state / "nodes" / "validator01" / "elections" / "evernode-election.lock"))
+        self.assertEqual(call["net"]["payer"]["address"], ADDRESS)
+        _, depool = self.managed_node(validator_type="depool")
+        with (
+            patch("evernode.complaints.storage.NodeStateStore", return_value=depool),
+            patch("evernode.storage.validate_private_path"),
+        ):
+            code, out = self.collect("-n", "validator01", euid=0)
+        self.assertEqual(code, 1)
+        self.assertIn("workchain 0, and the elector pays credits only to the masterchain, so it owes this Safe nothing", out)
 
     def test_the_engine_files_after_the_answer_and_the_lock(self):
         source = (Path(__file__).resolve().parents[1] / "vote/src/complaint/file.rs").read_text()

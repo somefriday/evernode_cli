@@ -67,7 +67,7 @@ pub fn sign(net: &Net, ours: &[(usize, u16, HashBytes)], vset: &HashBytes, elect
 }
 
 /// The votes run one after another on the copy `sb`, sent by `carrier`: the status the elector answers each.
-pub fn try_votes(mut sb: Sandbox, carrier: &StdAddr, votes: &[Signed]) -> Result<Vec<i32>> {
+pub fn try_votes(sb: &mut Sandbox, carrier: &StdAddr, votes: &[Signed]) -> Result<Vec<i32>> {
     let src = MsgAddressInt::with_standart(None, carrier.workchain, AccountId::from(UInt256::from(carrier.address.0)))?;
     votes
         .iter()
@@ -102,7 +102,7 @@ pub fn vote(net: &Net, v: Voting) -> Result<()> {
     let carrier = carrier(net)?;
     let signed = sign(net, &todo, &view.current.id(), election.id, &c.hash)?;
     // the dry run, on a copy of the elector as it is now
-    let statuses = try_votes(simulate::copy(&view, None)?, &carrier.address, &signed)?;
+    let statuses = try_votes(&mut simulate::copy(&view, None)?, &carrier.address, &signed)?;
     let weight = |idx: u16| view.current.list.iter().find(|x| x.idx == idx).map_or(0, |x| x.weight);
     for (s, status) in signed.iter().zip(&statuses) {
         println!("#{} ({}), {} of the weight: the elector {}", s.idx, s.node, percent(weight(s.idx), view.current.total_weight), words(*status));
@@ -145,56 +145,7 @@ pub fn vote(net: &Net, v: Voting) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::complaint::count::{Evidence, Pin};
-    use crate::config::ValidatorSet;
-    use crate::elector::sandbox::masterchain;
-    use crate::elector_check::states::{State, States, Weights, validators};
-
-    fn fixture(name: &str) -> Cell {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name);
-        ever_block::read_single_root_boc(std::fs::read(path).unwrap()).unwrap()
-    }
-
-    /// The suite's state in which its set validates, on `code`, with a complaint against validator 5 filed: the
-    /// copy, its param 34 and the complaint's election and hash.
-    fn filed(code: &str) -> (Sandbox, ValidatorSet, u32, UInt256) {
-        let cfg = crate::emulate::tests::config_account();
-        let params = crate::proposal::to_ever(cfg.params.root().as_ref().unwrap()).unwrap();
-        let mut states = States::new(params, UInt256::from(cfg.address.address.0), fixture(code), Weights::Spread).unwrap();
-        let mut sb = states.get(State::SetActive).unwrap();
-        let st = sb.storage().unwrap();
-        let (election, unfreeze_at) = (st.active_id, st.past.iter().find(|p| p.id == st.active_id).unwrap().unfreeze_at);
-        let pin = Pin { seqno: 1, hash: UInt256::default() };
-        let evidence = Evidence { from: 0, to: 1, first: pin.clone(), last: pin, mc_made: 0, mc_total: 1, shard_made: 0, shard_total: 1 };
-        let body = messages::complaint(election, &states.ctx.validators[5].public, evidence.cell().unwrap(), 10_000 * crate::EVER, 0, 1).unwrap();
-        let value = sb.complaint_price(&body, unfreeze_at).unwrap();
-        let run = sb.run(&Input::Message { src: Box::new(masterchain(&UInt256::from([0x42; 32])).unwrap()), value, body, bounced: false }, false).unwrap();
-        assert_eq!(run.answer(), Some(0xf2676350));
-        let chash = sb.storage().unwrap().past.iter().find(|p| p.id == election).unwrap().complaints[0].hash.clone();
-        let vset = ValidatorSet::parse(crate::proposal::from_ever(&sb.param(34).unwrap().unwrap()).unwrap()).unwrap();
-        (sb, vset, election, chash)
-    }
-
-    /// A net with one node whose key ring holds the keys of the suite's validators `which`.
-    fn keyring_net(dir: &std::path::Path, which: impl Iterator<Item = usize>) -> Net {
-        let b64 = base64::engine::general_purpose::STANDARD;
-        let all = validators();
-        let ring: serde_json::Map<String, serde_json::Value> = which
-            .map(|i| {
-                let public = HashBytes(*all[i].key.verifying_key().as_bytes());
-                (base64::Engine::encode(&b64, crate::node::key_id(&public).as_slice()), serde_json::json!({ "pvt_key": base64::Engine::encode(&b64, all[i].key.to_bytes()) }))
-            })
-            .collect();
-        let path = dir.join("config.json");
-        std::fs::write(&path, serde_json::json!({ "validator_key_ring": ring }).to_string()).unwrap();
-        serde_json::from_value(serde_json::json!({ "nodes": [{ "name": "validator01", "keyring": path }] })).unwrap()
-    }
-
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("evernode-vote-test-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::complaint::fixtures::{filed, keyring_net, scratch};
 
     #[test]
     fn a_key_ring_s_votes_reach_acceptance_on_a_copy() {
@@ -208,12 +159,12 @@ mod tests {
         ours.sort_by_key(|(_, idx, _)| std::cmp::Reverse(vset.list.iter().find(|v| v.idx == *idx).unwrap().weight));
         let signed = sign(&net, &ours, &vset.id(), election, &chash).unwrap();
         let carrier = StdAddr::new(0, HashBytes([0x33; 32]));
-        let statuses = try_votes(sb.clone(), &carrier, &signed).unwrap();
+        let statuses = try_votes(&mut sb.clone(), &carrier, &signed).unwrap();
         // one vote passes it; the set's votes after it are registered, and take nothing more
         assert_eq!(statuses.iter().filter(|s| **s == 2).count(), 1, "{statuses:?}");
         assert!(statuses.iter().all(|s| *s == 1 || *s == 2), "{statuses:?}");
         // the same key's vote again is refused: voted already
-        let again = try_votes(sb, &carrier, &[signed[0].clone(), signed[0].clone()]).unwrap();
+        let again = try_votes(&mut sb.clone(), &carrier, &[signed[0].clone(), signed[0].clone()]).unwrap();
         assert_eq!(again, vec![1, 0]);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -237,7 +188,7 @@ mod tests {
         let keys = campaign::held_keys(&net, &vset, &mut HashMap::new());
         let signed = sign(&net, &keys.ours, &vset.id(), election, &chash).unwrap();
         let carrier = StdAddr::new(-1, HashBytes([0x33; 32]));
-        assert_eq!(try_votes(sb, &carrier, &[signed[0].clone(), signed[0].clone()]).unwrap(), vec![1, 1]);
+        assert_eq!(try_votes(&mut sb.clone(), &carrier, &[signed[0].clone(), signed[0].clone()]).unwrap(), vec![1, 1]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

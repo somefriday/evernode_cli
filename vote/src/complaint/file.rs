@@ -53,13 +53,13 @@ pub fn prepare(sb: Sandbox, election: u32, key: &UInt256, count: &Count, fine: u
     Ok(Prepared { body, send, complaint: outcome.complaint.context("the copy holds no complaint")? })
 }
 
-/// The wallet that files: the net description's payer, in the masterchain.
-fn payer(net: &Net) -> Result<Wallet> {
-    let source = net.payer.as_ref().context("nobody pays for the complaint: name the paying wallet (-n NAME or --pay-from FILE), or give --dry-run")?;
-    let wallet = Wallet::open(source)?;
+/// The net description's payer, in the masterchain: the elector takes complaints from there and pays credits
+/// there only. `missing` says what to do without one.
+pub(super) fn payer(net: &Net, missing: &str) -> Result<Wallet> {
+    let wallet = Wallet::open(net.payer.as_ref().with_context(|| missing.to_string())?)?;
     ensure!(
         wallet.address.workchain == -1,
-        "{}: not in the masterchain, and the elector takes complaints from nowhere else (a DePool validator's own wallet is in workchain 0)",
+        "{}: not in the masterchain, where alone the elector takes complaints and pays credits (a DePool validator's own wallet is in workchain 0)",
         wallet.name
     );
     Ok(wallet)
@@ -73,7 +73,8 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
     ensure!(f.fine.is_some() || f.fine_share.is_some(), "a complaint asks for a fine: --fine TOKENS, --fine-share PERCENT, or both");
     let fine = f.fine.as_deref().map(parse_tokens).transpose()?.unwrap_or(0);
     let fine_part = f.fine_share.as_deref().map(parse_share).transpose()?.unwrap_or(0);
-    let payer = if net.payer.is_some() || !f.dry_run { Some(payer(net)?) } else { None };
+    let missing = "nobody pays for the complaint: name the paying wallet (-n NAME or --pay-from FILE), or give --dry-run";
+    let payer = if net.payer.is_some() || !f.dry_run { Some(payer(net, missing)?) } else { None };
     let view = View::read(net)?;
     let chain = net.chain()?;
     let round = Round::of(Round::all(&view.cfg)?, from, to)?;
@@ -160,21 +161,13 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
 mod tests {
     use super::*;
     use crate::complaint::count::{Evidence, Pin};
+    use crate::complaint::fixtures;
     use crate::complaint::rule::Judged;
     use crate::elector::sandbox::{Input, masterchain};
-    use crate::elector_check::states::{State, States, Weights};
-
-    fn fixture(name: &str) -> Cell {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name);
-        ever_block::read_single_root_boc(std::fs::read(path).unwrap()).unwrap()
-    }
 
     /// The suite's state in which its set validates, on `code`, with validator 5's key, its election and stake.
     fn active(code: &str) -> (Sandbox, UInt256, u32, u128) {
-        let cfg = crate::emulate::tests::config_account();
-        let params = crate::proposal::to_ever(cfg.params.root().as_ref().unwrap()).unwrap();
-        let mut states = States::new(params, UInt256::from(cfg.address.address.0), fixture(code), Weights::Spread).unwrap();
-        let sb = states.get(State::SetActive).unwrap();
+        let (sb, states) = fixtures::active(code);
         let st = sb.storage().unwrap();
         let key = states.ctx.validators[5].public.clone();
         let stake = st.past.iter().find(|p| p.id == st.active_id).unwrap().frozen[&key].stake;

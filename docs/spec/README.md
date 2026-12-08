@@ -20,7 +20,7 @@ Last checked against the code at commit `7700414` (evernode 0.3.3, vote engine 0
 | [denominator.md](denominator.md)             | Denominator pools: their setup, the validator's funds and the pools' cycle.  |
 | [elections.md](elections.md)                 | The schedule and one scheduled run, step by step.                            |
 | [voting.md](voting.md)                       | Network config votes: what evernode adds to the vote engine.                 |
-| [complaints.md](complaints.md)               | Complaints against validators: reading them, and counting blocks.            |
+| [complaints.md](complaints.md)               | Complaints against validators: read, count, simulate, file, vote, collect.   |
 | [glossary.md](glossary.md)                   | The words used here.                                                         |
 | [rules.md](rules.md)                         | The rules these files follow.                                                |
 

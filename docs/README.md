@@ -313,3 +313,4 @@ A pool's stake has to be large enough to be elected, as a solo stake does; one t
 | [`complaint simulate`](complaint/simulate.md) | Play a complaint to its end on a copy of the elector.                 |
 | [`complaint file`](complaint/file.md)         | File a complaint, with the count as its evidence.                     |
 | [`complaint vote`](complaint/vote.md)         | Vote for a complaint, after counting its evidence again.              |
+| [`complaint collect`](complaint/collect.md)   | Collect the filing wallet's rewards from the elector.                 |

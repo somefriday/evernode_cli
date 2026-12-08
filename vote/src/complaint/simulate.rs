@@ -308,21 +308,8 @@ pub fn saves_votes(view: &View) -> Result<Option<bool>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::elector_check::states::{State, States, Weights};
-
-    fn fixture(name: &str) -> Cell {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name);
-        ever_block::read_single_root_boc(std::fs::read(path).unwrap()).unwrap()
-    }
-
-    /// The suite's state in which its set validates, made on `code` under the template network's params:
-    /// 40 validators, of whom the three heaviest hold 70% of the weight.
-    fn active(code: Cell) -> (Sandbox, States) {
-        let cfg = crate::emulate::tests::config_account();
-        let params = crate::proposal::to_ever(cfg.params.root().as_ref().unwrap()).unwrap();
-        let mut states = States::new(params, UInt256::from(cfg.address.address.0), code, Weights::Spread).unwrap();
-        (states.get(State::SetActive).unwrap(), states)
-    }
+    use crate::complaint::fixtures::active;
+    use crate::elector_check::states::States;
 
     /// A quarter of validator 5's stake, in the election whose set validates; and the stake.
     fn quarter(sb: &Sandbox, states: &States) -> (Plan, u128) {
@@ -344,7 +331,7 @@ mod tests {
 
     #[test]
     fn a_complaint_plays_to_its_payout_on_the_bundled_elector() {
-        let (sb, states) = active(fixture("elector-2dfaa64c.boc"));
+        let (sb, states) = active("elector-2dfaa64c.boc");
         let (plan, stake) = quarter(&sb, &states);
         let mut filed = sb.clone();
         let hash = file(&mut filed, &plan);
@@ -374,7 +361,7 @@ mod tests {
 
     #[test]
     fn mainnet_s_elector_does_not_save_votes() {
-        let (sb, states) = active(fixture("elector-3f9e354f.boc"));
+        let (sb, states) = active("elector-3f9e354f.boc");
         let (plan, _) = quarter(&sb, &states);
         let o = play(sb, plan, true).unwrap();
         assert_eq!(o.filing.map(|(answer, _)| answer), Some(FILED));
@@ -385,7 +372,7 @@ mod tests {
 
     #[test]
     fn stand_ins_keep_each_index_and_weight() {
-        let (sb, _) = active(fixture("elector-2dfaa64c.boc"));
+        let (sb, _) = active("elector-2dfaa64c.boc");
         let real = sb.param(34).unwrap().unwrap();
         let (set, voters, total) = stand_ins(&real).unwrap();
         assert_eq!(voters.len(), 40);
