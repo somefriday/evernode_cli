@@ -415,6 +415,19 @@ impl Graphql {
         }
     }
 
+    /// The fees the masterchain handed `elector` from `from` to before `to`: the transfers from the zero
+    /// address that it adds to the active set's bonuses, in nanotokens. The server sums them.
+    pub fn fees(&self, elector: &StdAddr, from: u32, to: u32) -> Result<u128> {
+        let zero = format!("-1:{}", "0".repeat(64));
+        let query = format!(
+            "{{ f: aggregateMessages(filter: {{src: {{eq: \"{zero}\"}}, dst: {{eq: \"{elector}\"}}, created_at: {{ge: {from}, lt: {to}}}}}, \
+             fields: [{{field: \"value\", fn: SUM}}]) }}"
+        );
+        let data = self.query(&query, serde_json::json!({}))?;
+        let sum = data.pointer("/f/0").and_then(|v| v.as_str()).context("GraphQL: no sum of fees")?;
+        Ok(if sum.is_empty() { 0 } else { sum.parse()? })
+    }
+
     /// When the masterchain blocks `seqnos` were made; `None` for one the endpoint does not hold. One query.
     pub fn masterchain_times(&self, seqnos: &[u32]) -> Result<Vec<Option<u32>>> {
         Ok(self.masterchain_blocks(seqnos)?.into_iter().map(|b| b.map(|b| b.time)).collect())

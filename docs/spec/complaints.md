@@ -111,10 +111,14 @@ Commands: [`complaint count`](../complaint/count.md), and the recount in
    expected less the made.
 10. The sums over the parts, judged as one count: the estimate, below (`count::count_range`,
     `rule::judged`). Over more than one round the output has a line per round, then the sums.
-11. Without `--validator`, every key of each round's set is counted, 20 keys to a query
-    (`count::tally`), and the counts are summed by owner as step 2 names them, a key no bid names on
-    its own (`count::count_all`). The rows go worst first, by the part of the share made on the chain
-    each is judged by.
+11. The reward: for each part, the fees the elector received from the zero address then, which it
+    adds to the validating set's bonuses and pays out by stake (`Graphql::fees`), times the keys'
+    weight over the set's total weight (`count::reward`); a set's weights are in proportion to its
+    stakes. The eighth of the elector's reserve a set gets when it starts is left out.
+12. Without `--validator`, every key of each round's set is counted, 20 keys to a query
+    (`count::tally`), and the counts and rewards are summed by owner as step 2 names them, a key no
+    bid names on its own (`count::count_all`). The rows go worst first, by the part of the share made
+    on the chain each is judged by.
 
 **The estimate**
 

@@ -402,7 +402,8 @@ fn count_blocks(net: &Net, validator: Option<&str>, from: &str, to: &str, yes: b
     };
     let whose = history::Whose::find(validator, &pasts, &owners)?;
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
-    let (parts, total) = count::count_range(chain, &rounds, &cfg.catchain()?, |key| whose.holds(key, &owners), interval.from, interval.to)?;
+    let elector = cfg.elector_address()?;
+    let (parts, total, earned) = count::count_range(chain, &rounds, &cfg.catchain()?, &elector, |key| whose.holds(key, &owners), interval.from, interval.to)?;
     interval.check(&total.evidence)?;
     let held: Vec<_> = parts.iter().filter(|p| !p.counts.is_empty()).collect();
     let mut lines = Vec::new();
@@ -434,7 +435,8 @@ fn count_blocks(net: &Net, validator: Option<&str>, from: &str, to: &str, yes: b
                         format!("#{} of {}: masterchain {mc}, shardchains {shard}", set.list[*at].idx, set.list.len())
                     })
                     .collect::<Vec<_>>()
-                    .join("; "),
+                    .join("; ")
+                    + &format!(", reward {}", count::tokens_tenth(part.reward)),
             };
             lines.push(format!("  round of {}  {line}", utc(set.utime_since)));
         }
@@ -443,6 +445,7 @@ fn count_blocks(net: &Net, validator: Option<&str>, from: &str, to: &str, yes: b
     let [mc, shard] = total.chains();
     lines.push(format!("  masterchain  {mc}"));
     lines.push(format!("  shardchains  {shard}"));
+    lines.push(format!("  reward       {} tokens, its pool's part of the fees the elector took in these rounds", count::tokens_tenth(earned)));
     lines.push(format!("Estimate: {}.", total.words()));
     Ok(lines)
 }
@@ -450,20 +453,20 @@ fn count_blocks(net: &Net, validator: Option<&str>, from: &str, to: &str, yes: b
 /// `complaint count` without `--validator`: every validator elected in the interval, worst first.
 fn count_table(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pasts: Vec<history::Past>, owners: &history::Owners) -> Result<Vec<String>> {
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
-    let (range, rows) = count::count_all(chain, &rounds, &cfg.catchain()?, |key| history::Whose::of(key, owners), interval.from, interval.to)?;
+    let (range, rows) = count::count_all(chain, &rounds, &cfg.catchain()?, &cfg.elector_address()?, |key| history::Whose::of(key, owners), interval.from, interval.to)?;
     interval.check(&range)?;
     let flagged = rows.iter().filter(|r| r.count.estimate() != Estimate::Fine).count();
     let several = rows.iter().any(|r| r.several);
     let mut table: Vec<Vec<String>> = vec![
-        ["", "", "masterchain", "", "", "shardchains", "", "", ""].map(String::from).to_vec(),
-        ["validator", "rounds", "made", "missed", "%", "made", "missed", "%", "estimate"].map(String::from).to_vec(),
+        ["", "", "masterchain", "", "", "shardchains", "", "", "", ""].map(String::from).to_vec(),
+        ["validator", "rounds", "made", "missed", "%", "made", "missed", "%", "reward", "estimate"].map(String::from).to_vec(),
     ];
     for row in &rows {
         let mut cells = vec![format!("{}{}", row.who.short(), if row.several { "*" } else { "" })];
         cells.extend(row.cells());
         table.push(cells);
     }
-    let widths: Vec<usize> = (0..9).map(|c| table.iter().skip(1).map(|r| r[c].chars().count()).max().unwrap_or(0)).collect();
+    let widths: Vec<usize> = (0..10).map(|c| table.iter().skip(1).map(|r| r[c].chars().count()).max().unwrap_or(0)).collect();
     let mut lines = vec![
         format!("Blocks {}: {} round(s), {} validators.", range.interval(), rounds.iter().filter(|r| r.start < interval.to && r.end.is_none_or(|e| e > interval.from)).count(), rows.len()),
         format!("{} masterchain and {} shardchain blocks. Worst first:", grouped(range.mc_total as u128), grouped(range.shard_total as u128)),
@@ -474,12 +477,13 @@ fn count_table(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pasts:
             .iter()
             .zip(&widths)
             .enumerate()
-            .map(|(c, (cell, w))| if c == 0 || c == 8 || i == 0 { format!("{cell:<w$}") } else { format!("{cell:>w$}") })
+            .map(|(c, (cell, w))| if c == 0 || c == 9 || i == 0 { format!("{cell:<w$}") } else { format!("{cell:>w$}") })
             .collect();
         lines.push(format!("  {}", cells.join("  ").trim_end()));
     }
     lines.push(String::new());
     lines.push(format!("{flagged} of {} have an estimate of moderate or severe.", rows.len()));
+    lines.push("reward: in tokens, each pool's part of the fees the elector took while its set validated.".into());
     if several {
         lines.push("* held several keys in one set: they are counted together.".into());
     }

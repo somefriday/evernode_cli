@@ -6,7 +6,7 @@
 
 use anyhow::{Context, Result, ensure};
 use ever_block::{Cell, SliceData, UInt256};
-use tycho_types::models::CatchainConfig;
+use tycho_types::models::{CatchainConfig, StdAddr};
 use tycho_types::prelude::HashBytes;
 
 use super::rule::{self, Estimate, Judged, Place};
@@ -211,6 +211,16 @@ impl Round {
 pub struct Part<'a> {
     pub round: &'a Round,
     pub counts: Vec<(usize, Count)>,
+    /// what the keys counted earned in the part, in nanotokens
+    pub reward: u128,
+}
+
+/// The reward the keys at `at` in `round`'s set earned from `fees` the elector took while it validated: the
+/// elector adds the fees to the set's bonuses and pays them out by stake, and a weight is in proportion to
+/// its stake.
+fn reward(round: &Round, at: impl IntoIterator<Item = usize>, fees: u128) -> u128 {
+    let weight: u128 = at.into_iter().map(|i| round.set.list[i].weight as u128).sum();
+    fees * weight / (round.set.total_weight as u128).max(1)
 }
 
 /// The blocks of the keys `counted` over `from..to`, round by round, and their sum, judged as one count: by the
@@ -219,10 +229,11 @@ pub fn count_range<'a>(
     chain: &Graphql,
     rounds: &'a [Round],
     cc: &CatchainConfig,
+    elector: &StdAddr,
     counted: impl Fn(&HashBytes) -> bool,
     from: u32,
     to: u32,
-) -> Result<(Vec<Part<'a>>, Count)> {
+) -> Result<(Vec<Part<'a>>, Count, u128)> {
     let (first, next, _) = chain.masterchain_at(from, to)?;
     ensure!(next > first, "no masterchain block was made from {} to {}", utc(from), utc(to));
     let ends = chain.masterchain_blocks(&[first, next - 1])?;
@@ -251,11 +262,13 @@ pub fn count_range<'a>(
             chunks += c.judged.shard_expected * place.chunk;
             counts.push((at, c));
         }
+        let mut earned = 0;
         if let Some((_, c)) = counts.first() {
             mc.1 += c.evidence.mc_total;
             shard.1 += c.evidence.shard_total;
+            earned = reward(round, counts.iter().map(|(at, _)| *at), chain.fees(elector, start, end)?);
         }
-        parts.push(Part { round, counts });
+        parts.push(Part { round, counts, reward: earned });
     }
     ensure!(parts.iter().any(|p| !p.counts.is_empty()), "the validator was in no set from {} to {}", utc(from), utc(to));
     let chunk = if shard.2 > 0.0 { chunks / shard.2 } else { 1.0 };
@@ -270,7 +283,8 @@ pub fn count_range<'a>(
         shard_made: shard.0,
         shard_total: shard.1,
     };
-    Ok((parts, Count { evidence, judged }))
+    let earned = parts.iter().map(|p| p.reward).sum();
+    Ok((parts, Count { evidence, judged }, earned))
 }
 
 /// One validator's sums over a range, as the table shows them.
@@ -281,14 +295,25 @@ pub struct Row {
     /// it held several keys in one set
     pub several: bool,
     pub count: Count,
+    /// what it earned in the range, in nanotokens
+    pub reward: u128,
 }
 
 /// Every validator elected in a round of `from..to`, with its sums over the rounds it was in the set: each key
 /// counted for the owner `whose` names. Also the range's first and last masterchain blocks and all its blocks
 /// on each chain.
-pub fn count_all(chain: &Graphql, rounds: &[Round], cc: &CatchainConfig, whose: impl Fn(&HashBytes) -> Whose, from: u32, to: u32) -> Result<(Evidence, Vec<Row>)> {
+pub fn count_all(
+    chain: &Graphql,
+    rounds: &[Round],
+    cc: &CatchainConfig,
+    elector: &StdAddr,
+    whose: impl Fn(&HashBytes) -> Whose,
+    from: u32,
+    to: u32,
+) -> Result<(Evidence, Vec<Row>)> {
     #[derive(Default)]
     struct Sum {
+        reward: u128,
         rounds: u32,
         several: bool,
         mc: (u32, u32, f64),
@@ -306,6 +331,7 @@ pub fn count_all(chain: &Graphql, rounds: &[Round], cc: &CatchainConfig, whose: 
         }
         let keys: Vec<HashBytes> = round.set.list.iter().map(|v| v.public_key).collect();
         let tally = tally(chain, round, start, end, None, &keys)?;
+        let fees = chain.fees(elector, start, end)?;
         first.get_or_insert(tally.first.clone());
         last = Some(tally.last.clone());
         mc_all += tally.mc_total;
@@ -323,6 +349,7 @@ pub fn count_all(chain: &Graphql, rounds: &[Round], cc: &CatchainConfig, whose: 
             };
             let place = Place::of(&round.set, at, cc);
             let s = &mut sums[i];
+            s.reward += reward(round, [at], fees);
             if seen.contains(&i) {
                 s.several = true;
             } else {
@@ -349,7 +376,7 @@ pub fn count_all(chain: &Graphql, rounds: &[Round], cc: &CatchainConfig, whose: 
             let chunk = if s.shard.2 > 0.0 { s.chunks / s.shard.2 } else { 1.0 };
             let judged = rule::judged(!s.shard_only, (s.mc.0, s.mc.2), (s.shard.0, s.shard.2), chunk);
             let evidence = Evidence { from, to, first: first.clone(), last: last.clone(), mc_made: s.mc.0, mc_total: s.mc.1, shard_made: s.shard.0, shard_total: s.shard.1 };
-            Row { who, rounds: s.rounds, several: s.several, count: Count { evidence, judged } }
+            Row { who, rounds: s.rounds, several: s.several, count: Count { evidence, judged }, reward: s.reward }
         })
         .collect();
     // worst first: the smallest part of its share made, on the chain it is judged by
@@ -381,6 +408,7 @@ impl Row {
         let mut cells = vec![self.rounds.to_string()];
         cells.extend(chain(e.mc_made, j.mc_expected));
         cells.extend(chain(e.shard_made, j.shard_expected));
+        cells.push(tokens_tenth(self.reward));
         cells.push(word.into());
         cells
     }
@@ -524,6 +552,12 @@ fn chance(p: f64) -> String {
     if p >= 0.001 { format!("{:.2}%", p * 100.0) } else { format!("{p:.1e}") }
 }
 
+/// Nanotokens as tokens to a tenth, with thousands separators: `1,930.5`.
+pub fn tokens_tenth(nano: u128) -> String {
+    let tenths = (nano + 50_000_000) / 100_000_000;
+    format!("{}.{}", super::grouped(tenths / 10), tenths % 10)
+}
+
 /// A count expected, to a tenth, with thousands separators: `3,845.5`.
 fn tenths(x: f64) -> String {
     let shown = format!("{x:.1}");
@@ -558,8 +592,8 @@ mod tests {
         let judged = Judged { mc_expected: 770.1, shard_expected: 1_135.2, by_masterchain: true, chance: 1e-300, estimate: Estimate::Severe };
         let mut evidence = evidence();
         (evidence.mc_made, evidence.shard_made) = (0, 1_200);
-        let row = Row { who: Whose::Key(HashBytes([7; 32])), rounds: 3, several: false, count: Count { evidence, judged } };
-        assert_eq!(row.cells(), ["3", "0", "770.1", "0%", "1,200", "0.0", "106%", "severe"]);
+        let row = Row { who: Whose::Key(HashBytes([7; 32])), rounds: 3, several: false, count: Count { evidence, judged }, reward: 1_930_549_999_999 };
+        assert_eq!(row.cells(), ["3", "0", "770.1", "0%", "1,200", "0.0", "106%", "1,930.5", "severe"]);
     }
 
     #[test]
