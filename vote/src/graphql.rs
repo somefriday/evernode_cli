@@ -403,15 +403,23 @@ impl Graphql {
     /// validator key it names (`process_new_stake`, op 0x4e73744b). A page of 50 messages per query.
     pub fn bids(&self, elector: &StdAddr, min_value: u128, from: u32, to: u32) -> Result<Vec<(HashBytes, StdAddr)>> {
         let mut bids = Vec::new();
+        // messages from different accounts can share a logical time: each page starts at the last one's, and the
+        // messages read already are known by their ids
+        let mut seen = std::collections::HashSet::new();
         let mut after = String::from("0");
         loop {
             let query = format!(
                 "{{ messages(filter: {{dst: {{eq: \"{elector}\"}}, value: {{ge: \"{min_value}\"}}, created_at: {{ge: {from}, le: {to}}}, \
-                 created_lt: {{gt: \"{after}\"}}}}, orderBy: [{{path: \"created_lt\"}}], limit: {PAGE}) {{ src body created_lt }} }}"
+                 created_lt: {{ge: \"{after}\"}}}}, orderBy: [{{path: \"created_lt\"}}], limit: {PAGE}) {{ id src body created_lt }} }}"
             );
             let data = self.query(&query, serde_json::json!({}))?;
             let page = data.pointer("/messages").and_then(|m| m.as_array()).context("GraphQL: no messages")?;
+            let mut new = 0;
             for message in page {
+                if !seen.insert(message["id"].as_str().context("GraphQL: a message without id")?.to_string()) {
+                    continue;
+                }
+                new += 1;
                 after = message["created_lt"].as_str().context("GraphQL: a message without created_lt")?.to_string();
                 let (Some(src), Some(body)) = (message["src"].as_str(), message["body"].as_str()) else { continue };
                 if let Some(key) = bid_key(&Boc::decode_base64(body)?)? {
@@ -421,6 +429,7 @@ impl Graphql {
             if page.len() < PAGE {
                 return Ok(bids);
             }
+            ensure!(new > 0, "GraphQL: more than {PAGE} messages to the elector share one logical time");
         }
     }
 
