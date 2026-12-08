@@ -97,7 +97,7 @@ pub enum Cmd {
     Vote {
         /// the complaint's hash, or its first 8 hex digits or more
         hash: String,
-        /// vote without asking; without a terminal, only when this voter's own estimate is moderate or severe
+        /// vote without asking
         #[arg(long)]
         yes: bool,
         /// show everything and send nothing
@@ -404,6 +404,29 @@ fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warnin
         row("also", format!("{} other complaint(s) against this validator: {}", others.len(), others.join(", ")));
     }
     (lines, recounted)
+}
+
+/// A complaint in short, as a voter sees it before the question: what it claims and against whom, the fine,
+/// and its votes. The evidence is checked with `complaint show`.
+fn summary(view: &View, chain: &Graphql, election: &Past, c: &Complaint) -> Vec<String> {
+    let claimed = Evidence::read(&c.description);
+    let reason = if claimed.is_some() { "missed blocks" } else { "in a layout this tool does not read" };
+    let mut lines = Vec::new();
+    match election.frozen.get(&c.accused) {
+        Some(frozen) => {
+            let staker = staker(frozen);
+            let owner = history::depools(chain, &view.cfg, std::slice::from_ref(&staker)).ok().and_then(|d| d.get(&staker).cloned()).unwrap_or(staker);
+            lines.push(format!("Complaint {}: {reason}, against {owner}, key {}.", c.hash.to_hex_string(), c.accused.to_hex_string()));
+            if let Some(claimed) = &claimed {
+                lines.push(format!("Its evidence: the blocks {}.", claimed.interval()));
+            }
+            let fine = c.fine_on(frozen.stake);
+            lines.push(format!("The fine: {} tokens of its stake of {} tokens, in election {}.", tokens(fine), tokens(frozen.stake), election.id));
+        }
+        None => lines.push(format!("Complaint {}: {reason}, against key {}, whose stake election {} no longer holds.", c.hash.to_hex_string(), c.accused.to_hex_string(), election.id)),
+    }
+    lines.push(format!("Votes: {}.", Votes::of(c, &view.current).words(&view.current)));
+    lines
 }
 
 /// The address a frozen stake came from, and goes back to.
@@ -888,6 +911,31 @@ mod tests {
         assert_eq!(row(&ours, "reason"), "  reason       missed blocks");
         // the endpoint here answers nothing
         assert!(row(&ours, "recounted").starts_with("  recounted    cannot: "), "{ours:#?}");
+    }
+
+    /// `vote` shows the complaint in short and leaves the evidence to `show`.
+    #[test]
+    fn a_voter_sees_the_complaint_in_short() {
+        let chain = Graphql::new("http://127.0.0.1:9/graphql").unwrap();
+        let evidence = Evidence {
+            from: 1_796_709_600,
+            to: 1_796_713_200,
+            first: count::Pin { seqno: 64_378_224, hash: UInt256::from([1; 32]) },
+            last: count::Pin { seqno: 64_379_353, hash: UInt256::from([2; 32]) },
+            mc_made: 0,
+            mc_total: 1_130,
+            shard_made: 0,
+            shard_total: 1_139,
+        };
+        let (data, hash, _) = storage_with(evidence.cell().unwrap(), 50_000 * crate::EVER, 101 * crate::EVER, 0);
+        let cfg = crate::emulate::tests::config_account();
+        let view = View { current: cfg.current_vset().unwrap(), next: None, cfg, elector: Cell::default(), storage: storage::read(&data).unwrap(), now: 1_000_300 };
+        let (election, c) = view.find(&hash.to_hex_string()).unwrap();
+        let lines = summary(&view, &chain, election, c);
+        assert!(lines[0].starts_with(&format!("Complaint {}: missed blocks, against -1:", hash.to_hex_string())), "{lines:#?}");
+        assert_eq!(lines[1], "Its evidence: the blocks from 2026-12-08 06:00:00Z to 2026-12-08 07:00:00Z (masterchain blocks 64378224 to 64379353).");
+        assert!(lines[2].starts_with("The fine: 101 tokens of its stake of 50,000 tokens"), "{lines:#?}");
+        assert!(lines[3].starts_with("Votes: "), "{lines:#?}");
     }
 
     /// What the elector takes and pays, as `punish` computes it.

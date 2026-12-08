@@ -1,6 +1,6 @@
 # evernode complaint vote
 
-Vote for a complaint with your validator keys, after counting its evidence again.
+Vote for a complaint with your validator keys, once you have checked its evidence.
 
 ## Example
 
@@ -10,7 +10,7 @@ sudo evernode complaint vote -n validator01 HASH
 
 ## What it does
 
-Shows the complaint as [complaint show](show.md) does, with its evidence recounted. Finds the keys of the current validator set held here, tries their votes on a copy of the elector, and asks. Then signs each vote with its key, sends it to the elector through the node's Safe or the relay wallet, and says what the elector answered.
+Shows the complaint in short: its reason, the validator, the interval, the fine and its votes, and says to check the evidence with [complaint show](show.md). Finds the keys of the current validator set held here, tries their votes on a copy of the elector, and asks. Then signs each vote with its key, sends it to the elector through the node's Safe or the relay wallet, and says what the elector answered.
 
 ## Flags
 
@@ -31,9 +31,9 @@ Shows the complaint as [complaint show](show.md) does, with its evidence recount
 - `-n` and `--all` need root. A `--keyring`, `--control` or `--relay` file must be readable by its owner only.
 - The elector takes a vote only as an internal message, from any workchain: the `-n` node's Safe carries it, a DePool validator's too, or the `--relay` wallet. `--all`, `--keyring` and `--control` need `--relay`.
 - A key votes when the current set holds it. Votes count within one set; a validator that voted in this set already is skipped.
-- Evidence of more than two rounds asks before the recount, unless `--yes`.
-- Before sending anything it refuses: a complaint accepted already; evidence it cannot recount, since a voter that cannot recount does not vote; an elector that does not save votes, as mainnet's today; no key of the current set here; a vote the copy refuses.
-- Without a terminal, `--yes` votes only when its own estimate is moderate or severe.
+- It does not count the evidence again: [complaint show](show.md) does. Each voter checks it and decides.
+- Before sending anything it refuses: a complaint accepted already; an elector that does not save votes, as mainnet's today; no key of the current set here; a vote the copy refuses, which would only cost fees.
+- `--yes` votes without asking; without a terminal it is needed.
 - Each vote sends 1.5 tokens; the elector keeps the fees and sends the rest back.
 - The Safe carries under the node's locks, as every spend from it.
 

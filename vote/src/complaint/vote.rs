@@ -3,17 +3,15 @@
 //! from any workchain.
 
 use std::collections::HashMap;
-use std::io::IsTerminal;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use ever_block::{AccountId, Cell, MsgAddressInt, UInt256};
 use sha2::{Digest, Sha256};
 use tycho_types::models::StdAddr;
 use tycho_types::prelude::HashBytes;
 
-use super::rule::Estimate;
-use super::{View, Votes, ask_recount, describe, percent, short, simulate};
+use super::{View, Votes, percent, short, simulate, summary};
 use crate::campaign::{self, VOTE_VALUE, hold_lock};
 use crate::elector::sandbox::{Input, Sandbox};
 use crate::elector::{answers, messages};
@@ -83,11 +81,8 @@ pub fn vote(net: &Net, v: Voting) -> Result<()> {
     let view = View::read(net)?;
     let chain = net.chain()?;
     let (election, c) = view.find(&v.hash)?;
-    ask_recount(&view, c, v.yes)?;
-    let (lines, recounted) = describe(&view, chain, election, c, None);
-    lines.iter().for_each(|line| println!("{line}"));
+    summary(&view, chain, election, c).iter().for_each(|line| println!("{line}"));
     ensure!(!c.accepted(), "it was accepted already: the fine was taken; nothing sent");
-    let count = recounted.map_err(|e| anyhow!("it cannot be recounted ({e:#}), and a voter that cannot recount does not vote; nothing sent"))?;
     ensure!(simulate::saves_votes(&view)? != Some(false), "the elector does not save votes, so no complaint can pass on it; nothing sent");
     let keys = campaign::held_keys(net, &view.current, &mut HashMap::new());
     keys.unreadable.iter().chain(&keys.unvotable).for_each(|line| println!("{line}"));
@@ -112,9 +107,7 @@ pub fn vote(net: &Net, v: Voting) -> Result<()> {
         bail!("the elector would refuse #{}'s vote: it {}; nothing sent", s.idx, words(*status));
     }
     println!("{}", if statuses.contains(&2) { "With these votes it passes, and the fine is taken." } else { "With these votes it still needs more." });
-    if v.yes && !std::io::stdin().is_terminal() && !matches!(count.estimate(), Estimate::Severe | Estimate::Moderate) {
-        bail!("without a terminal, --yes votes only when this voter's own estimate is moderate or severe, and it is none; nothing sent");
-    }
+    println!("Check the evidence yourself before you vote: evernode complaint show {}", short(&c.hash));
     if v.dry_run {
         println!("Dry run: nothing sent.");
         return Ok(());

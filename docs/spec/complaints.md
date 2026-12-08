@@ -261,16 +261,16 @@ Command: [`complaint vote`](../complaint/vote.md). Code: `complaints.vote_compla
 1. evernode gathers the keys as for config votes, and names the relay: the `--relay` wallet, else
    the `-n` node's Safe, under the node's operation lock and with the election lock's path
    (`--lock`). Without either it refuses.
-2. The engine prints the complaint as `show` does, with its recount. It refuses a complaint accepted
-   already, one it cannot recount, and an elector that does not save votes.
+2. The engine prints the complaint in short: its reason, the accused's address and key, the interval,
+   the fine and its votes (`summary`). It does not recount: `show` does, and each voter decides. It
+   refuses a complaint accepted already and an elector that does not save votes.
 3. The keys are each listed node's keys that param 34 holds (`campaign::held_keys`), one vote per
    validator. A validator that voted in this set already is skipped.
 4. Each node signs the 42 bytes `0x56744350 idx election chash`, from its key ring or over its
    control server. A vote's query id is the same at every try.
 5. A copy of the elector runs the votes from the relay's address. A vote it refuses stops the run with
    nothing sent. It prints each answer, and whether the votes pass the complaint.
-6. Without a terminal, `--yes` needs the voter's own estimate to be moderate or severe. Otherwise it asks, unless
-   `--yes`.
+6. It says to check the evidence with `complaint show`, then asks, unless `--yes`.
 7. After the answer it takes the election lock. The relay then sends each vote with 1.5 tokens, and
    the engine follows each to the elector's transaction and prints the answer.
 
