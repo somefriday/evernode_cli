@@ -29,7 +29,6 @@ Counts, through the GraphQL endpoint, the blocks the validator made from `--from
 - Each validator of the masterchain has an equal share of its blocks. The share of the shardchains' blocks is the chance of sitting in a shard's group, which grows with weight; the groups change during the round, so these counts spread more.
 - TON's rule judges a validator of the masterchain by its masterchain blocks, any other by its shardchain blocks. On mainnet every validator of the set validates the masterchain.
 - Under 90% of its share, with so few coming by chance under 0.5% of the time, is moderate; under 0.001%, severe. Otherwise the verdict is none.
-- No one is judged when the masterchain made blocks at under half its pace in the round: in a stall every validator looks idle.
 - It refuses when the endpoint lacks a masterchain block of the interval.
 - The same interval gives the same numbers whenever it is counted.
 

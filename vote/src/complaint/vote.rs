@@ -111,7 +111,7 @@ pub fn vote(net: &Net, v: Voting) -> Result<()> {
         bail!("the elector would refuse #{}'s vote: it {}; nothing sent", s.idx, words(*status));
     }
     println!("{}", if statuses.contains(&2) { "With these votes it passes, and the fine is taken." } else { "With these votes it still needs more." });
-    if v.yes && !std::io::stdin().is_terminal() && !matches!(count.verdict(), Some(Verdict::Severe | Verdict::Moderate)) {
+    if v.yes && !std::io::stdin().is_terminal() && !matches!(count.verdict(), Verdict::Severe | Verdict::Moderate) {
         bail!("without a terminal, --yes votes only when this voter's own count gives a verdict, and it gives none; nothing sent");
     }
     if v.dry_run {

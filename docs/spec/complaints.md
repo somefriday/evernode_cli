@@ -93,9 +93,6 @@ Commands: [`complaint count`](../complaint/count.md), and the recount in
    chance of making as few or fewer is Poisson up to 20 blocks and normal above; shardchain blocks
    come in chunks of `shard_validators_lifetime / 3 / shard_validators_num`. Under 0.001% is
    severe, under 0.5% moderate, else none.
-6. No one is judged when the interval's masterchain made blocks at under half the pace of its
-   round, from the round's first block to the interval's last: in a stall every validator looks
-   idle.
 
 **The evidence**
 

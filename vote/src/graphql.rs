@@ -261,8 +261,6 @@ pub struct Counted {
     /// the masterchain blocks just before the first, the first, the last and just after the last; `None`
     /// where the endpoint holds none
     pub edges: [Option<Block>; 4],
-    /// the first masterchain block made at or after the round's start
-    pub round_first: u32,
     pub mc_total: u64,
     pub mc_made: u64,
     pub shard_total: u64,
@@ -289,9 +287,9 @@ impl Graphql {
     }
 
     /// Counts the masterchain blocks `first..=last` and the shardchain blocks made from `from` to before
-    /// `to`, all of them and those `key` made, with the masterchain blocks on the edges and the first one
-    /// made at or after `since`: one query. The server counts; no block is fetched.
-    pub fn count_blocks(&self, first: u32, last: u32, from: u32, to: u32, since: u32, key: &HashBytes) -> Result<Counted> {
+    /// `to`, all of them and those `key` made, with the masterchain blocks on the edges: one query. The
+    /// server counts; no block is fetched.
+    pub fn count_blocks(&self, first: u32, last: u32, from: u32, to: u32, key: &HashBytes) -> Result<Counted> {
         ensure!(first > 0 && first <= last, "no masterchain block to count");
         let block = |name: &str, seq_no: u32| format!("{name}: block_by_seq_no({MASTERCHAIN}, seq_no: {seq_no}) {{ hash gen_utime }}");
         let mc = format!("workchain_id: {{eq: -1}}, seq_no: {{ge: {first}, le: {last}}}");
@@ -299,7 +297,7 @@ impl Graphql {
         let made = format!(r#", created_by: {{eq: "{key}"}}"#);
         let count = |name: &str, filter: &str| format!("{name}: aggregateBlocks(filter: {{{filter}}}, fields: [{{fn: COUNT}}])");
         let query = format!(
-            "{{ blockchain {{ {} {} {} {} round: master_seq_no_range(time_start: {since}) {{ start }} }} {} {} {} {} }}",
+            "{{ blockchain {{ {} {} {} {} }} {} {} {} {} }}",
             block("before", first - 1),
             block("first", first),
             block("last", last),
@@ -322,7 +320,6 @@ impl Graphql {
         };
         Ok(Counted {
             edges: [edge("before")?, edge("first")?, edge("last")?, edge("after")?],
-            round_first: u32::try_from(data.pointer("/blockchain/round/start").and_then(|v| v.as_u64()).context("GraphQL: no round start")?)?,
             mc_total: total("mc")?,
             mc_made: total("mc_made")?,
             shard_total: total("shard")?,

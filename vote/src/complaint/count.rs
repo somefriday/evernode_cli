@@ -128,8 +128,6 @@ impl Round {
 /// A count of one validator's blocks, with what TON's rule makes of it.
 pub struct Count {
     pub evidence: Evidence,
-    /// the masterchain's blocks per second over the interval, and over its round up to the interval's end
-    pub pace: (f64, f64),
     pub judged: Judged,
 }
 
@@ -148,7 +146,7 @@ pub fn count(chain: &Graphql, round: &Round, cc: &CatchainConfig, key: &UInt256,
             (first, next - 1)
         }
     };
-    let counted = chain.count_blocks(first, last, from, to, round.start, &HashBytes(*key.as_slice()))?;
+    let counted = chain.count_blocks(first, last, from, to, &HashBytes(*key.as_slice()))?;
     let [before, first_block, last_block, after] = counted.edges;
     let (Some(first_block), Some(last_block)) = (first_block, last_block) else {
         anyhow::bail!("the endpoint lacks masterchain block {first} or {last}")
@@ -179,22 +177,14 @@ pub fn count(chain: &Graphql, round: &Round, cc: &CatchainConfig, key: &UInt256,
         shard_made: small(counted.shard_made)?,
         shard_total: small(counted.shard_total)?,
     };
-    let round_blocks = evidence.last.seqno.saturating_sub(counted.round_first) + 1;
-    let pace = (blocks as f64 / (to - from) as f64, round_blocks as f64 / (to - round.start) as f64);
     let judged = Place::of(&round.set, at, cc).judge(evidence.mc_made, evidence.mc_total, evidence.shard_made, evidence.shard_total);
-    Ok(Count { evidence, pace, judged })
+    Ok(Count { evidence, judged })
 }
 
 impl Count {
-    /// The masterchain made blocks at under half its pace in the round: every validator looks idle then, so
-    /// no one is judged.
-    pub fn slow(&self) -> bool {
-        self.pace.0 * 2.0 < self.pace.1
-    }
-
-    /// The verdict; `None` in a slow interval.
-    pub fn verdict(&self) -> Option<Verdict> {
-        (!self.slow()).then_some(self.judged.verdict)
+    /// The verdict.
+    pub fn verdict(&self) -> Verdict {
+        self.judged.verdict
     }
 
     /// Each chain's counts against the validator's share.
@@ -212,13 +202,6 @@ impl Count {
 
     /// The verdict in words.
     pub fn words(&self) -> String {
-        let Some(verdict) = self.verdict() else {
-            return format!(
-                "none: the masterchain made a block every {:.1} s here, under half its pace in this round (a block every {:.1} s). Every validator looks idle then, so no one is judged",
-                1.0 / self.pace.0,
-                1.0 / self.pace.1
-            );
-        };
         let j = &self.judged;
         let (made, expected, chain) = match j.by_masterchain {
             true => (self.evidence.mc_made, j.mc_expected, "masterchain"),
@@ -231,7 +214,7 @@ impl Count {
         if made as f64 >= 0.9 * expected {
             return format!("none: {share}, at least the 90% TON's rule asks");
         }
-        let word = match verdict {
+        let word = match self.verdict() {
             Verdict::Severe => "severe",
             Verdict::Moderate => "moderate",
             Verdict::Fine => "none",
@@ -282,13 +265,10 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_interval_judges_no_one() {
+    fn a_verdict_reads_as_its_chance() {
         let judged = Judged { mc_expected: 29.0, shard_expected: 30.4, by_masterchain: true, chance: 1e-12, verdict: Verdict::Severe };
-        let mut count = Count { evidence: evidence(), pace: (1.0 / 3.1, 1.0 / 3.2), judged };
-        assert_eq!(count.verdict(), Some(Verdict::Severe));
+        let count = Count { evidence: evidence(), judged };
+        assert_eq!(count.verdict(), Verdict::Severe);
         assert!(count.words().starts_with("severe: it made 0% of its share of the masterchain's blocks."), "{}", count.words());
-        count.pace = (1.0 / 9.0, 1.0 / 3.2);
-        assert_eq!(count.verdict(), None);
-        assert!(count.words().starts_with("none: the masterchain made a block every 9.0 s here"), "{}", count.words());
     }
 }

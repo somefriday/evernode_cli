@@ -44,7 +44,7 @@ pub struct Prepared {
 /// elector, or an elector that does not save votes, stops it here. TON's lite-client writes severity 2 for a
 /// severe case and 1 for any other; the elector keeps it and reads it nowhere.
 pub fn prepare(sb: Sandbox, election: u32, key: &UInt256, count: &Count, fine: u128, fine_part: u32, filer: &UInt256) -> Result<Prepared> {
-    let severity = if count.verdict() == Some(Verdict::Severe) { 2 } else { 1 };
+    let severity = if count.verdict() == Verdict::Severe { 2 } else { 1 };
     let body = messages::complaint(election, key, count.evidence.cell()?, fine, fine_part, severity)?;
     let outcome = simulate::play(sb, Plan::New { election, accused: key.clone(), body: body.clone(), filer: filer.clone() }, false)?;
     let (answer, send) = outcome.filing.context("the copy filed nothing")?;
@@ -187,7 +187,7 @@ mod tests {
             shard_total: 1_139,
         };
         let judged = Judged { mc_expected: 28.25, shard_expected: 28.5, by_masterchain: true, chance: 1e-11, verdict: Verdict::Severe };
-        Count { evidence, pace: (0.3, 0.3), judged }
+        Count { evidence, judged }
     }
 
     #[test]
