@@ -47,13 +47,18 @@ Commands: [`complaint list`](../complaint/list.md), [`complaint show`](../compla
    param 34's total.
 5. The votes reset when the next set becomes current: at param 36's start, else at the current
    set's planned end.
-6. `show` takes the complaint whose hash starts with the given hex digits, 8 or more. None, or more
+6. Both name the accused by the address its frozen stake came from; one that answers a DePool
+   proxy's `getProxyInfo` is shown as the DePool (`history::depools`).
+7. `show` takes the complaint whose hash starts with the given hex digits, 8 or more. None, or more
    than one, is refused.
-7. `show` recounts a description in the evidence layout (below) over its pinned blocks, in the round
-   of the set whose hash the election holds (`vset_hash`), and judges its own count. Any other
+8. `show` recounts a description in the evidence layout (below) over its pinned blocks, as Count a
+   validator's blocks counts the accused's address over the whole interval, the accused's own key
+   always among the keys (`recount`). The pinned blocks must be the interval's first and last. A
+   recount of more than two rounds asks first, unless `--yes` (`ask_recount`). Any other
    description it shows by size and hash.
-8. Both warn when the elector does not save votes: steps 1 to 3 of the simulation below, on a
-   complaint against the largest stake of the newest election.
+9. `show` names the other complaints against the same address in any election the elector holds.
+10. Both warn when the elector does not save votes: steps 1 to 3 of the simulation below, on a
+    complaint against the largest stake of the newest election.
 
 ## Count a validator's blocks
 
@@ -68,12 +73,9 @@ Commands: [`complaint count`](../complaint/count.md), and the recount in
   number; `--from` first. A block becomes the time it was made, and the end block the time of the
   block after it, so a range of blocks includes both (`count::When`, `count::Interval`,
   `Graphql::masterchain_times`).
-- `complaint count`: any interval the endpoint holds. One longer than two rounds of param 15's
+- Any interval the endpoint holds. One longer than two rounds of param 15's
   `validators_elected_for` asks first, with the number of reads it takes; `--yes` skips the
   question, and without a terminal it is needed (`long_range`).
-- The recount in `complaint show`: the interval within one round whose stakes can still be frozen,
-  the current set's (param 34) from its start or the previous set's (param 32) until the current
-  set's start, and the accused in that round's set.
 
 **Logic**
 
@@ -87,8 +89,7 @@ Commands: [`complaint count`](../complaint/count.md), and the recount in
 3. `--validator`: an address, or its start with 8 hex digits or more, follows the keys its owner
    held, a proxy standing for its DePool. A key follows its owner's keys, or itself alone where no
    bid names its owner (`history::Whose`).
-4. For each round's part of the interval in which a followed key is in the set, steps 5 to 9; the
-   recount in `show` takes its one round.
+4. For each round's part of the interval in which a followed key is in the set, steps 5 to 9.
 5. The endpoint gives the first masterchain block made at or after the part's start, the first at or
    after its end, and its newest block. The part must end 60 s or more before the newest one, so
    that every shardchain block made in it has reached the endpoint. Its masterchain blocks run from
@@ -210,18 +211,23 @@ Command: [`complaint file`](../complaint/file.md). Code: `complaints.paid`; in t
    masterchain. With `-n` it holds the node's operation lock, and passes the election lock's path to
    the engine (`--lock`).
 2. The engine checks every flag before it reads anything.
-3. The round that holds the interval gives the set. The election is the past election whose
-   `vset_hash` is that set's hash, and the accused must hold a stake frozen in it.
-4. The count, as in Count a validator's blocks, gives the evidence. The severity is 2 when the
-   estimate is severe and 1 otherwise; the elector does not read it.
-5. A copy of the elector takes the complaint from the paying wallet's address, with exactly what
+3. An interval of more than two rounds asks first, unless `--yes`. The rounds and owners come as in
+   Count a validator's blocks, and `--validator` names the validator.
+4. The stake to fine: the newest one the elector holds whose address, a DePool's proxy taken as the
+   DePool, is that validator's, or whose key is the key given where no bid names its owner. None is
+   refused: a complaint can fine only a stake the elector holds. Its key is the accused.
+5. The count gives the evidence as a voter recounts it: the keys of the owner that stake names, and
+   the accused's own key. The severity is 2 when the estimate is severe and 1 otherwise; the elector
+   does not read it.
+6. A copy of the elector takes the complaint from the paying wallet's address, with exactly what
    `complaint_storage_price` asks, then two votes of one stand-in key. A refusal, or an elector that
    does not save votes, stops it with nothing sent.
-6. It prints the count, the estimate, the fine on the stake now, the reward, the rest and the amount.
-   It refuses a wallet holding less than the amount plus 1 token, then asks unless `--yes`.
-7. After the answer it takes the election lock: a scheduled run that holds it stops the filing with
+7. It prints the count, what the pool earned, the estimate, the fine on the stake now, the reward, the
+   rest and the amount. It refuses a wallet holding less than the amount plus 1 token, then asks
+   unless `--yes`.
+8. After the answer it takes the election lock: a scheduled run that holds it stops the filing with
    nothing paid. The wallet then sends the amount to the elector.
-8. It follows the message to the elector's transaction and reads the elector's answer. On acceptance
+9. It follows the message to the elector's transaction and reads the elector's answer. On acceptance
    it finds the complaint in the elector's storage after that transaction, by the accused, the time
    and the filer, and prints its hash.
 

@@ -10,7 +10,7 @@ use tycho_types::models::{CatchainConfig, StdAddr};
 use tycho_types::prelude::HashBytes;
 
 use super::rule::{self, Estimate, Judged, Place};
-use crate::config::{ConfigAccount, ValidatorSet};
+use crate::config::ValidatorSet;
 use super::history::Whose;
 use crate::graphql::{Block, Graphql};
 use crate::timeline::{parse_when, utc};
@@ -177,29 +177,6 @@ pub struct Round {
 }
 
 impl Round {
-    pub fn all(cfg: &ConfigAccount) -> Result<Vec<Round>> {
-        let current = cfg.current_vset()?;
-        let mut rounds = Vec::new();
-        if let Some(previous) = cfg.previous_vset()? {
-            rounds.push(Round { start: previous.utime_since, end: Some(current.utime_since), set: previous });
-        }
-        rounds.push(Round { start: current.utime_since, end: None, set: current });
-        Ok(rounds)
-    }
-
-    /// The round that holds `from..to`.
-    pub fn of(rounds: Vec<Round>, from: u32, to: u32) -> Result<Round> {
-        let span = |r: &Round| match r.end {
-            Some(end) => format!("{} to {}", utc(r.start), utc(end)),
-            None => format!("from {} on", utc(r.start)),
-        };
-        let spans = rounds.iter().map(span).collect::<Vec<_>>().join(", or ");
-        rounds
-            .into_iter()
-            .find(|r| from >= r.start && r.end.is_none_or(|end| to <= end))
-            .with_context(|| format!("an interval must lie within the round of a set whose stakes can still be frozen: {spans}"))
-    }
-
     /// The position of `key` in the set's list.
     pub fn position(&self, key: &UInt256) -> Result<usize> {
         self.set.list.iter().position(|v| v.public_key.as_array() == key.as_slice()).with_context(|| format!("validator {} is not in the set of {}", key.to_hex_string(), utc(self.start)))

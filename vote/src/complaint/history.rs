@@ -87,21 +87,28 @@ pub fn owners(chain: &Graphql, cfg: &ConfigAccount, rounds: &[Past]) -> Result<O
             }
         }
     }
-    let mut staking: Vec<StdAddr> = of.values().cloned().collect();
-    staking.sort_by_key(|a| a.to_string());
-    staking.dedup();
-    let mut depools = HashMap::new();
-    for (address, account) in chain.accounts(&staking)? {
-        if let Some(depool) = depool_of(cfg, &address, &account) {
-            depools.insert(address, depool);
-        }
-    }
+    let staking: Vec<StdAddr> = of.values().cloned().collect();
+    let depools = depools(chain, cfg, &staking)?;
     for owner in of.values_mut() {
         if let Some(depool) = depools.get(owner) {
             *owner = depool.clone();
         }
     }
     Ok(Owners { of, depools })
+}
+
+/// The DePool each proxy among `addrs` serves: the addresses that answer a DePool proxy's getter.
+pub fn depools(chain: &Graphql, cfg: &ConfigAccount, addrs: &[StdAddr]) -> Result<HashMap<StdAddr, StdAddr>> {
+    let mut wanted = addrs.to_vec();
+    wanted.sort_by_key(|a| a.to_string());
+    wanted.dedup();
+    let mut depools = HashMap::new();
+    for (address, account) in chain.accounts(&wanted)? {
+        if let Some(depool) = depool_of(cfg, &address, &account) {
+            depools.insert(address, depool);
+        }
+    }
+    Ok(depools)
 }
 
 /// The DePool a proxy serves, by its getter; `None` for any other account.

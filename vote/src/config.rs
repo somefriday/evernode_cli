@@ -107,11 +107,6 @@ impl ConfigAccount {
         self.param(36)?.map(ValidatorSet::parse).transpose()
     }
 
-    /// p32: the previous validator set, which validated until the current one began.
-    pub fn previous_vset(&self) -> Result<Option<ValidatorSet>> {
-        self.param(32)?.map(ValidatorSet::parse).transpose()
-    }
-
     /// p28: how ever-node draws each shard's group of validators.
     pub fn catchain(&self) -> Result<CatchainConfig> {
         self.required(28)?.parse::<CatchainConfig>().context("param 28 is not a catchain config")

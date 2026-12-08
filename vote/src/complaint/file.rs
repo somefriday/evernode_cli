@@ -5,17 +5,19 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail, ensure};
 use ever_block::{Cell, UInt256};
+use tycho_types::models::StdAddr;
+use tycho_types::prelude::HashBytes;
 
 use super::count::{self, Count, Interval, Round, When};
+use super::history;
 use super::rule::Estimate;
 use super::simulate::{self, Plan};
-use super::{View, asked, data, find_key, parse_share, parse_tokens, percent, tokens};
+use super::{View, asked, data, long_range, parse_share, parse_tokens, percent, staker, tokens};
 use crate::campaign::hold_lock;
 use crate::elector::sandbox::Sandbox;
 use crate::elector::storage::{self, Complaint};
 use crate::elector::{answers, messages};
 use crate::node::Net;
-use crate::timeline::utc;
 use crate::wallet::{Transfer, Wallet};
 
 /// The elector's answer to a complaint it registers.
@@ -77,28 +79,46 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
     let chain = net.chain()?;
     let interval = Interval::of(chain, from, to)?;
     let (from, to) = (interval.from, interval.to);
-    let round = Round::of(Round::all(&view.cfg)?, from, to)?;
-    let key = find_key(&round.set, &f.validator)?;
-    let election = view
+    let elected_for = view.cfg.election_timing()?.elected_for;
+    long_range(from, to, elected_for, 5, f.yes)?;
+    let pasts = history::rounds(chain, elected_for, from, to)?;
+    let owners = history::owners(chain, &view.cfg, &pasts)?;
+    let whose = history::Whose::find(&f.validator, &pasts, &owners)?;
+    // the stake to fine: the newest the elector still holds of that validator, its owner named by the stake
+    let stakers: Vec<StdAddr> = view.storage.past.iter().flat_map(|e| e.frozen.values().map(staker)).collect();
+    let depools = history::depools(chain, &view.cfg, &stakers)?;
+    let owner_of = |frozen: &storage::Frozen| depools.get(&staker(frozen)).cloned().unwrap_or_else(|| staker(frozen));
+    let (election, key, frozen) = view
         .storage
         .past
         .iter()
-        .find(|p| p.vset_hash.as_slice() == round.set.id().as_array())
-        .with_context(|| format!("the elector no longer holds the stakes of the set of {}", utc(round.start)))?;
-    let stake = election.frozen.get(&key).with_context(|| format!("validator {} has no stake frozen in election {}", key.to_hex_string(), election.id))?.stake;
-    let count = count::count(chain, &round, &view.cfg.catchain()?, &key, from, to, None)?;
+        .flat_map(|e| e.frozen.iter().map(move |(key, frozen)| (e, key, frozen)))
+        .filter(|(_, key, frozen)| match &whose {
+            history::Whose::Owner(owner) => owner_of(frozen) == *owner,
+            history::Whose::Key(wanted) => key.as_slice() == wanted.as_slice(),
+        })
+        .max_by_key(|(e, _, _)| e.id)
+        .context("the elector holds no stake of this validator: a complaint can fine only a stake it still holds")?;
+    let (key, stake, owner) = (key.clone(), frozen.stake, owner_of(frozen));
+    // counted as a voter recounts it: the keys of the owner the frozen stake names, and the accused's own
+    let whose = history::Whose::Owner(owner.clone());
+    let accused = HashBytes(*key.as_slice());
+    let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
+    let (parts, count, earned) =
+        count::count_range(chain, &rounds, &view.cfg.catchain()?, &view.cfg.elector_address()?, |k| *k == accused || whose.holds(k, &owners), from, to)?;
     interval.check(&count.evidence)?;
     // the dry run: the complaint filed on a copy by the payer, and two votes of one stand-in key
     let filer = payer.as_ref().map_or(UInt256::from(simulate::FILER), |p| UInt256::from(p.address.address.0));
     let Prepared { body, send, complaint: filed } = prepare(simulate::copy(&view, None)?, election.id, &key, &count, fine, fine_part, &filer)?;
-    let at = round.position(&key)?;
     let fine_now = filed.fine_on(stake);
     let [mc, shard] = count.chains();
+    let held = parts.iter().filter(|p| !p.counts.is_empty()).count();
     let mut lines = vec![
-        format!("Complaint against {}: #{} of {} in the set of {}, election {}.", key.to_hex_string(), round.set.list[at].idx, round.set.list.len(), utc(round.start), election.id),
-        format!("Its blocks {}:", count.evidence.interval()),
+        format!("Complaint against {owner}: key {}, whose stake election {} holds.", key.to_hex_string(), election.id),
+        format!("Its blocks {}: in the set in {held} of {} rounds.", count.evidence.interval(), parts.len()),
         format!("  masterchain  {mc}"),
         format!("  shardchains  {shard}"),
+        format!("  earned       {} tokens, its pool's part of the fees the elector took then", count::tokens_tenth(earned)),
         format!("Estimate: {}.", count.words()),
     ];
     let mut row = |label: &str, text: String| lines.push(format!("  {label:<12} {text}"));

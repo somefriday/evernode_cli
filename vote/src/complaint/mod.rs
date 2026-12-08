@@ -21,7 +21,7 @@ use std::io::IsTerminal;
 use anyhow::{Context, Result, bail, ensure};
 use clap::Subcommand;
 use ever_block::UInt256;
-use tycho_types::models::{AccountState, OptionalAccount};
+use tycho_types::models::{AccountState, OptionalAccount, StdAddr};
 use tycho_types::prelude::*;
 
 use crate::config::{ConfigAccount, ValidatorSet};
@@ -42,6 +42,9 @@ pub enum Cmd {
     Show {
         /// the complaint's hash, or its first 8 hex digits or more
         hash: String,
+        /// recount evidence of more than two rounds without asking
+        #[arg(long)]
+        yes: bool,
     },
     /// Count a validator's blocks over an interval, against its share, with an estimate
     Count {
@@ -63,8 +66,9 @@ pub enum Cmd {
     /// File a complaint: count the validator's blocks over the interval for the evidence, try it on a copy of
     /// the elector, ask, and pay from the payer
     File {
-        /// the accused validator's public key, or its first 8 hex digits or more
-        #[arg(long)]
+        /// the accused: the address it stakes from (a DePool's, or one of its proxies'; its start with 8 hex digits
+        /// or more will do), or a public key or its first 8 hex digits or more
+        #[arg(long, allow_hyphen_values = true)]
         validator: String,
         /// the interval's start: a UTC date or time (2026-12-08, 2026-12-08T09:00:00Z), or a masterchain block number
         #[arg(long)]
@@ -142,11 +146,11 @@ pub fn run(net: &Net, cmd: Cmd) -> Result<()> {
     let lines = match cmd {
         Cmd::List => {
             let view = View::read(net)?;
-            list(&view, saving(&view))
+            list(&view, net.chain()?, saving(&view))
         }
-        Cmd::Show { hash } => {
+        Cmd::Show { hash, yes } => {
             let view = View::read(net)?;
-            show(&view, net.chain()?, &hash, saving(&view))
+            show(&view, net.chain()?, &hash, yes, saving(&view))
         }
         Cmd::Count { validator, from, to, yes } => count_blocks(net, validator.as_deref(), &from, &to, yes),
         Cmd::File { validator, from, to, fine, fine_share, dry_run, yes, lock } => {
@@ -268,7 +272,7 @@ fn saving(view: &View) -> Option<String> {
     }
 }
 
-fn list(view: &View, warning: Option<String>) -> Result<Vec<String>> {
+fn list(view: &View, chain: &Graphql, warning: Option<String>) -> Result<Vec<String>> {
     let past = &view.storage.past;
     if past.is_empty() {
         return Ok(vec!["The elector holds no frozen stakes, so there is nothing to complain about.".into()]);
@@ -277,6 +281,8 @@ fn list(view: &View, warning: Option<String>) -> Result<Vec<String>> {
     if let Some(warning) = warning {
         lines.push(format!("WARNING: {warning}."));
     }
+    let stakers: Vec<StdAddr> = past.iter().flat_map(|e| e.complaints.iter().filter_map(|c| e.frozen.get(&c.accused).map(staker))).collect();
+    let depools = if stakers.is_empty() { Default::default() } else { history::depools(chain, &view.cfg, &stakers)? };
     for election in past {
         let count = match election.complaints.len() {
             0 => "no complaints".to_string(),
@@ -287,7 +293,11 @@ fn list(view: &View, warning: Option<String>) -> Result<Vec<String>> {
         lines.push(format!("Election {}{}: {}, {count}.", election.id, active(view, election), payout(view, election)));
         for c in &election.complaints {
             let fine = election.frozen.get(&c.accused).map_or("its stake is gone".to_string(), |f| format!("fine {} tokens", tokens(c.fine_on(f.stake))));
-            lines.push(format!("  {}  against {}  {fine}  {}", short(&c.hash), short(&c.accused), Votes::of(c, &view.current).brief()));
+            let against = election.frozen.get(&c.accused).map_or_else(
+                || format!("key {}", &c.accused.to_hex_string()[..8]),
+                |f| history::Whose::Owner(depools.get(&staker(f)).cloned().unwrap_or_else(|| staker(f))).short(),
+            );
+            lines.push(format!("  {}  against {against}  {fine}  {}", short(&c.hash), Votes::of(c, &view.current).brief()));
         }
     }
     Ok(lines)
@@ -303,8 +313,9 @@ impl Votes {
     }
 }
 
-fn show(view: &View, chain: &Graphql, hash: &str, warning: Option<String>) -> Result<Vec<String>> {
+fn show(view: &View, chain: &Graphql, hash: &str, yes: bool, warning: Option<String>) -> Result<Vec<String>> {
     let (election, c) = view.find(hash)?;
+    ask_recount(view, c, yes)?;
     Ok(describe(view, chain, election, c, warning).0)
 }
 
@@ -312,13 +323,22 @@ fn show(view: &View, chain: &Graphql, hash: &str, warning: Option<String>) -> Re
 fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warning: Option<String>) -> (Vec<String>, Result<Count>) {
     let mut lines = vec![format!("Complaint {}", c.hash.to_hex_string())];
     let mut row = |label: &str, text: String| lines.push(format!("  {label:<12} {text}"));
-    row("election", format!("{}{}, {}", election.id, active(view, election), payout(view, election)));
-    row("against", format!("validator {}", c.accused.to_hex_string()));
+    let claimed = Evidence::read(&c.description);
+    row("reason", if claimed.is_some() { "missed blocks".into() } else { "in a layout this tool does not read".into() });
+    // the stakers of every complaint's accused, a DePool's proxy shown as the DePool
+    let stakers: Vec<StdAddr> = view.storage.past.iter().flat_map(|e| e.complaints.iter().filter_map(|o| e.frozen.get(&o.accused).map(staker))).collect();
+    let depools = history::depools(chain, &view.cfg, &stakers).unwrap_or_default();
+    let owner_of = |e: &Past, o: &Complaint| e.frozen.get(&o.accused).map(|f| depools.get(&staker(f)).cloned().unwrap_or_else(|| staker(f)));
     let Some(frozen) = election.frozen.get(&c.accused) else {
+        row("validator", format!("key {}", c.accused.to_hex_string()));
+        row("election", format!("{}{}, {}", election.id, active(view, election), payout(view, election)));
         row("stake", "the elector holds no stake of this validator in this election any more".into());
         return (lines, Err(anyhow::anyhow!("the elector holds no stake of this validator in this election any more")));
     };
-    row("stake", format!("{} tokens frozen, paid back to -1:{}", tokens(frozen.stake), frozen.addr.to_hex_string()));
+    let owner = owner_of(election, c).expect("its stake is frozen");
+    row("validator", format!("{owner}, key {}", c.accused.to_hex_string()));
+    row("election", format!("{}{}, {}", election.id, active(view, election), payout(view, election)));
+    row("stake", format!("{} tokens frozen, paid back to {}", tokens(frozen.stake), staker(frozen)));
     let fine = c.fine_on(frozen.stake);
     row("fine", format!("{}: {} tokens now, {} of the stake", asked(c.fine, c.fine_part), tokens(fine), percent(fine.min(u64::MAX as u128) as u64, frozen.stake.min(u64::MAX as u128) as u64)));
     if fine == frozen.stake {
@@ -328,12 +348,12 @@ fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warnin
     row("reward", format!("{} tokens, credited to the filer -1:{}", tokens(reward), c.reward_addr.to_hex_string()));
     row("the rest", format!("{} tokens, which the elector keeps for later bonuses", tokens(fine - reward)));
     row("filed", format!("{}; it cost {} tokens, kept whatever the outcome", utc(c.created_at), tokens(c.paid)));
-    let recounted = match Evidence::read(&c.description) {
+    let recounted = match claimed {
         None => {
             row(
                 "evidence",
                 format!(
-                    "{} bits in {} cell(s), hash {}, in a layout this tool does not read: it cannot recount it",
+                    "{} bits in {} cell(s), hash {}: it cannot be recounted",
                     c.description.bit_length(),
                     cells(&c.description),
                     short(&c.description.repr_hash())
@@ -344,19 +364,20 @@ fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warnin
         Some(claimed) => {
             row("evidence", format!("its blocks {}", claimed.interval()));
             row("claimed", claimed.numbers());
-            let recounted = recount(view, chain, election, c, &claimed);
+            let recounted = recount(view, chain, c, &claimed, &owner);
             match &recounted {
-                Ok(count) => {
+                Ok((count, earned)) => {
                     let same = count.evidence == claimed;
                     row("recounted", if same { "the same".into() } else { format!("{}: not what the complaint claims", count.evidence.numbers()) });
                     let [mc, shard] = count.chains();
                     row("masterchain", mc);
                     row("shardchains", shard);
+                    row("earned", format!("{} tokens, its pool's part of the fees the elector took then", count::tokens_tenth(*earned)));
                     row("estimate", count.words());
                 }
                 Err(e) => row("recounted", format!("cannot: {e:#}")),
             }
-            recounted
+            recounted.map(|(count, _)| count)
         }
     };
     let votes = Votes::of(c, &view.current);
@@ -371,20 +392,53 @@ fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warnin
         let reset = view.votes_reset_at();
         row("votes reset", format!("when the next set becomes current, at {} ({})", utc(reset), in_or_ago(reset, view.now)));
     }
-    let others: Vec<_> = election.complaints.iter().filter(|o| o.accused == c.accused && o.hash != c.hash).collect();
+    let others: Vec<String> = view
+        .storage
+        .past
+        .iter()
+        .flat_map(|e| e.complaints.iter().map(move |o| (e, o)))
+        .filter(|(e, o)| o.hash != c.hash && owner_of(e, o).as_ref() == Some(&owner))
+        .map(|(_, o)| short(&o.hash))
+        .collect();
     if !others.is_empty() {
-        row("also", format!("{} other complaint(s) against this validator in this election: {}", others.len(), others.iter().map(|o| short(&o.hash)).collect::<Vec<_>>().join(", ")));
+        row("also", format!("{} other complaint(s) against this validator: {}", others.len(), others.join(", ")));
     }
     (lines, recounted)
 }
 
-/// The evidence's interval recounted with the endpoint, in the round of the election's set.
-fn recount(view: &View, chain: &Graphql, election: &Past, c: &Complaint, claimed: &Evidence) -> Result<Count> {
-    let round = Round::all(&view.cfg)?
-        .into_iter()
-        .find(|r| r.set.id().as_array() == election.vset_hash.as_slice())
-        .context("the config no longer holds this election's validator set")?;
-    count::count(chain, &round, &view.cfg.catchain()?, &c.accused, claimed.from, claimed.to, Some((&claimed.first, &claimed.last)))
+/// The address a frozen stake came from, and goes back to.
+fn staker(frozen: &storage::Frozen) -> StdAddr {
+    StdAddr::new(-1, HashBytes(*frozen.addr.as_slice()))
+}
+
+/// The evidence counted again over its own interval, as `complaint count` counts it: the keys of the accused's
+/// owner, named by the stake the elector froze, followed across the rounds; and what the owner's pool earned.
+fn recount(view: &View, chain: &Graphql, c: &Complaint, claimed: &Evidence, owner: &StdAddr) -> Result<(Count, u128)> {
+    let elected_for = view.cfg.election_timing()?.elected_for;
+    let pasts = history::rounds(chain, elected_for, claimed.from, claimed.to)?;
+    let owners = history::owners(chain, &view.cfg, &pasts)?;
+    let whose = history::Whose::Owner(owner.clone());
+    let accused = HashBytes(*c.accused.as_slice());
+    let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
+    let (_, count, earned) = count::count_range(
+        chain,
+        &rounds,
+        &view.cfg.catchain()?,
+        &view.cfg.elector_address()?,
+        |key| *key == accused || whose.holds(key, &owners),
+        claimed.from,
+        claimed.to,
+    )?;
+    ensure!(count.evidence.first == claimed.first && count.evidence.last == claimed.last, "the masterchain blocks on the chain are not the ones the evidence names");
+    Ok((count, earned))
+}
+
+/// A recount of more than two rounds takes many reads of the endpoint: say so and ask first, unless `yes`.
+fn ask_recount(view: &View, c: &Complaint, yes: bool) -> Result<()> {
+    match Evidence::read(&c.description) {
+        Some(claimed) => long_range(claimed.from, claimed.to, view.cfg.election_timing()?.elected_for, 6, yes),
+        None => Ok(()),
+    }
 }
 
 /// `complaint count`: the validator's blocks over the interval, round by round and in all, with the estimate.
@@ -514,17 +568,6 @@ fn long_question(from: u32, to: u32, elected_for: u32, reads: u32) -> Option<Str
             reads * rounds
         )
     })
-}
-
-fn find_key(set: &ValidatorSet, key: &str) -> Result<UInt256> {
-    let key = key.trim().trim_start_matches("0x").to_ascii_lowercase();
-    ensure!(key.len() >= 8 && key.len() <= 64 && key.chars().all(|c| c.is_ascii_hexdigit()), "--validator: a public key is 64 hex digits; its first 8 or more will do");
-    let found: Vec<_> = set.list.iter().filter(|v| v.public_key.to_string().starts_with(&key)).collect();
-    match found.as_slice() {
-        [one] => Ok(UInt256::from(one.public_key.0)),
-        [] => bail!("no validator of the set of {} has key {key}", utc(set.utime_since)),
-        _ => bail!("{} validators' keys start with {key}: give more of it", found.len()),
-    }
 }
 
 /// The newest election that holds a frozen stake of the validator whose key is `key` or starts with it, or
@@ -820,12 +863,15 @@ mod tests {
             let (data, hash, _) = storage_with(description, 50_000 * crate::EVER, 101 * crate::EVER, 0);
             let cfg = crate::emulate::tests::config_account();
             let view = View { current: cfg.current_vset().unwrap(), next: None, cfg, elector: Cell::default(), storage: storage::read(&data).unwrap(), now: 1_000_300 };
-            show(&view, &chain, &hash.to_hex_string(), None).unwrap()
+            show(&view, &chain, &hash.to_hex_string(), true, None).unwrap()
         };
         let row = |lines: &[String], label: &str| lines.iter().find(|l| l.starts_with(&format!("  {label:<12} "))).cloned().unwrap_or_default();
         let other = shown(BuilderData::with_raw(vec![0xab, 0xcd, 0xef, 0x01], 32).unwrap().into_cell().unwrap());
-        assert!(row(&other, "evidence").ends_with("in a layout this tool does not read: it cannot recount it"), "{other:#?}");
+        assert_eq!(row(&other, "reason"), "  reason       in a layout this tool does not read");
+        assert!(row(&other, "evidence").ends_with(": it cannot be recounted"), "{other:#?}");
         assert_eq!(row(&other, "recounted"), "");
+        // the accused is named by the address its stake came from
+        assert!(row(&other, "validator").starts_with("  validator    -1:"), "{other:#?}");
         let evidence = Evidence {
             from: 1_796_709_600,
             to: 1_796_713_200,
@@ -839,8 +885,9 @@ mod tests {
         let ours = shown(evidence.cell().unwrap());
         assert_eq!(row(&ours, "evidence"), "  evidence     its blocks from 2026-12-08 06:00:00Z to 2026-12-08 07:00:00Z (masterchain blocks 64378224 to 64379353)");
         assert_eq!(row(&ours, "claimed"), "  claimed      masterchain 0 of 1,130 blocks, shardchains 0 of 1,139");
-        // the storage's election names a validator set the config does not hold
-        assert_eq!(row(&ours, "recounted"), "  recounted    cannot: the config no longer holds this election's validator set");
+        assert_eq!(row(&ours, "reason"), "  reason       missed blocks");
+        // the endpoint here answers nothing
+        assert!(row(&ours, "recounted").starts_with("  recounted    cannot: "), "{ours:#?}");
     }
 
     /// What the elector takes and pays, as `punish` computes it.

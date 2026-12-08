@@ -13,7 +13,7 @@ use tycho_types::models::StdAddr;
 use tycho_types::prelude::HashBytes;
 
 use super::rule::Estimate;
-use super::{View, Votes, describe, percent, short, simulate};
+use super::{View, Votes, ask_recount, describe, percent, short, simulate};
 use crate::campaign::{self, VOTE_VALUE, hold_lock};
 use crate::elector::sandbox::{Input, Sandbox};
 use crate::elector::{answers, messages};
@@ -83,6 +83,7 @@ pub fn vote(net: &Net, v: Voting) -> Result<()> {
     let view = View::read(net)?;
     let chain = net.chain()?;
     let (election, c) = view.find(&v.hash)?;
+    ask_recount(&view, c, v.yes)?;
     let (lines, recounted) = describe(&view, chain, election, c, None);
     lines.iter().for_each(|line| println!("{line}"));
     ensure!(!c.accepted(), "it was accepted already: the fine was taken; nothing sent");
