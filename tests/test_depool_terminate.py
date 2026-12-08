@@ -97,6 +97,7 @@ class DepoolTerminateTests(unittest.TestCase):
             stdin.isatty.return_value = tty_answer is not None
             code = cli.main(["depool", "terminate", "-n", "validator01", *flags])
         self.asked, self.stdout = asked, output.getvalue()
+        self.saved = store.save_node_config.call_args.args[0] if store.save_node_config.called else None
         return code, output.getvalue() + errors.getvalue(), terminator, tick, fund
 
     def result(self):
@@ -282,6 +283,22 @@ class DepoolTerminateTests(unittest.TestCase):
         self.assertEqual(self.result()["state"], "gone")
         terminator.assert_not_called()
         tick.assert_not_called()
+
+    def test_the_node_records_the_close_and_names_what_is_left_to_do(self):
+        held = [(4, 6, 40000000000000)]
+        code, out, _, _, _ = self.run_terminate(
+            "--yes", states=[state(False, held), state(False, held), state(True, held), state(True, held)])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.saved["depool_terminated"], "closed")
+        self.assertEqual(wallets.next_setup_command(self.saved), "evernode depool terminate -n validator01")
+        # once it is gone, starting over is what is left
+        code, out, _, _, _ = self.run_terminate(config=self.saved, states=[GONE, GONE], status="Nonexist")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.saved["depool_terminated"], "gone")
+        self.assertEqual(self.result()["next"], "To start over: evernode wallet drop -n validator01")
+        self.assertEqual(wallets.next_setup_command(self.saved), "evernode wallet drop -n validator01")
+        # a node that never closed its DePool keeps its own next step
+        self.assertEqual(wallets.next_setup_command(depool_node()), "evernode election start -n validator01")
 
     def test_a_depool_that_cannot_be_read_but_exists_is_refused(self):
         code, out, terminator, tick, _ = self.run_terminate("--yes", states=[GONE], status="Active")

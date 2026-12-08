@@ -26,6 +26,8 @@ Commands: [`election start`](../election/start.md), [`election stop`](../electio
 - A role, and setup stage `imported` or `ready-for-elections`.
 - For a solo or nominator validator, a recorded stake.
 - A synchronized node. A server clock that is late but within 10 s is a warning.
+- For a DePool validator, a DePool that reads open: one that is closed or gone refuses every bid
+  (`wallets.require_open_depool`, [SETUP-9](properties.md#setup-9)).
 - For a DePool validator, both proxies read as Active ([ELECT-8](properties.md#elect-8)).
 - For a nominator validator, the tools image that `nominator prepare` builds is on the host: a
   bid splices its stake with it, and an image prune removes it.

@@ -32,6 +32,7 @@ every save ([STATE-1](properties.md#state-1)).
 | `wallet`                            | see [Wallet profile](#wallet-profile)                | `node setup`, `wallet create`, `depool prepare` |
 | `setup_stage`                       | see [Setup stages](#setup-stages)                    | each setup command             |
 | `nominator`, `nominator_tools_image`, `nominator_source` | the prepared contract and its tools | `nominator prepare`    |
+| `depool_terminated`                 | `closed` or `gone`: the DePool was terminated        | `depool terminate`             |
 
 A node has a *role* once it has a `validator_type` or a `wallet` (`configuration.has_role`). A
 record without `validator_type` but with a wallet is a DePool validator; such records predate the

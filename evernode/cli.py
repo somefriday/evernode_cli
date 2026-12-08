@@ -456,6 +456,7 @@ def main(argv=None):
                 if behind:
                     print(f"Warning: {nodes.late_clock(behind)}", file=sys.stderr)
                 if configuration.validator_type(config) == "depool":
+                    wallets.require_open_depool(store, config)
                     wallets.require_live_proxies(store, config)
                 if configuration.validator_type(config) == "nominator":
                     nominator.require_tools_image(config)

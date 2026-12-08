@@ -362,6 +362,11 @@ Command: [`depool terminate`](../depool/terminate.md). Code: `wallets.review_dep
 The stage does not change. Each run moves the DePool's rounds along. Once it is gone, everything
 it held is with its owners and the Safe. `wallet drop` lets the node start over.
 
+The node record gains `depool_terminated`: `closed` once the DePool reads closed, `gone` once its
+account is gone. With it, `wallets.next_setup_command` names `depool terminate`, then `wallet
+drop`, instead of `election start`. `election start` itself reads the DePool, so it also refuses one
+that its owner closed by hand.
+
 **On failure**
 
 A closed DePool is never called twice: a run that stopped after the call reads it again. After

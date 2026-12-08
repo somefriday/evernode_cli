@@ -39,7 +39,7 @@ SOLO_WARNING = (
 )
 
 # The node's records that its pool's steps wrote, and the pool's settings, with their defaults.
-POOL_RECORDS = ("nominator", "nominator_tools_image", "nominator_source", "denominator")
+POOL_RECORDS = ("nominator", "nominator_tools_image", "nominator_source", "denominator", "depool_terminated")
 NOMINATOR_SETTINGS = {
     key: configuration.DEFAULT_ENVIRONMENT[key] for key in ("NOMINATOR_ADDR", "NOMINATOR_TOOLS_IMAGE", "NOMINATOR_RESERVE")
 }

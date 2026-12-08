@@ -1147,6 +1147,24 @@ def _depool_or_gone(store, config, profile):
         raise
 
 
+def require_open_depool(store, config):
+    """Refuse a DePool that is closed or gone (depool terminate). It refuses every bid, so an
+    election schedule for it could only fail, run after run."""
+    profile = node_wallet_profile(config)
+    name = config["name"]
+    state = _depool_or_gone(store, config, profile)
+    if state is None:
+        raise process.OperationError(
+            f"{name}'s DePool is gone: it was terminated, and nothing can be staked through it. "
+            f"To start over, run evernode wallet drop -n {name}"
+        )
+    if state.get("pool_closed"):
+        raise process.OperationError(
+            f"{name}'s DePool is closed and refuses every bid. Run evernode depool terminate -n {name} "
+            f"until it is gone; then, to start over, evernode wallet drop -n {name}"
+        )
+
+
 def _rounds_holding(state):
     """The DePool's rounds that still hold a stake, each with what it waits for."""
     held = []
@@ -1287,11 +1305,15 @@ def depool_terminate(store, config):
     time, until the DePool is gone."""
     profile = _terminate_profile(config)
     name, address = config["name"], profile["depool_address"]
+    # The node's record of it: election start is refused by the chain's reading, and node status
+    # names the next step from this.
+    closed, ended = dict(config, depool_terminated="closed"), dict(config, depool_terminated="gone")
     gone = {"depool_address": address, "state": "gone",
-            "note": "The DePool returned every stake and sent what it had left to the Safe"}
+            "note": "The DePool returned every stake and sent what it had left to the Safe",
+            "next": f"To start over: evernode wallet drop -n {name}"}
     state = _depool_or_gone(store, config, profile)
     if state is None:
-        return config, gone
+        return ended, gone
     _require_released(store, config, state)
     result = {"depool_address": address}
     if not state.get("pool_closed"):
@@ -1300,7 +1322,7 @@ def depool_terminate(store, config):
         result["terminator"] = "sent"
         state = _await_closed(store, config, profile)
         if state is None:
-            return config, {**gone, **result}
+            return ended, {**gone, **result}
     before = _rounds_holding(state)
     try:
         fund_proxies(store, config)
@@ -1309,12 +1331,12 @@ def depool_terminate(store, config):
         raise process.OperationError(f"The DePool is closed. {exc}") from None
     state = _depool_or_gone(store, config, profile)
     if state is None:
-        return config, {**gone, **result}
+        return ended, {**gone, **result}
     rounds = _rounds_holding(state)
     moved = "terminator" in result or rounds != before
     at, kind = next_terminate_run(config, moved)
     when = time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(at))
-    return config, {
+    return closed, {
         **result,
         "state": "closed",
         "rounds": rounds,
@@ -1328,6 +1350,10 @@ def next_setup_command(config):
     name = config["name"]
     if not configuration.has_role(config):
         return f"evernode node setup -n {name}"
+    if config.get("depool_terminated"):
+        # A closed DePool refuses every bid: finishing it, then starting over, is what is left.
+        return (f"evernode wallet drop -n {name}" if config["depool_terminated"] == "gone"
+                else f"evernode depool terminate -n {name}")
     shared = {
         ("new", "node-started"): f"evernode wallet create -n {name}",
         ("new", "wallet-created"): f"evernode wallet deploy -n {name}",

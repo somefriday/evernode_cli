@@ -399,6 +399,13 @@ class WalletDropTests(unittest.TestCase):
         self.assert_nothing_changed(saved, schedule)
         self.assertIn(f"export NOMINATOR_ADDR={NOMINATOR}", (self.node / "scripts" / "env.sh").read_text())
 
+    def test_a_terminated_depools_record_goes_with_the_drop(self):
+        code, out, saved, _ = self.drop("--yes", config=node(depool_terminated="gone"))
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("depool_terminated", saved)
+        record = json.loads((self.archives()[-1] / "record.json").read_text())
+        self.assertEqual(record["depool_terminated"], "gone")
+
     def test_a_check_that_fails_only_under_the_lock_changes_nothing(self):
         code, out, saved, schedule = self.drop("--yes", election=None, later_election=ROUND_END)
         self.assertEqual(code, 1)

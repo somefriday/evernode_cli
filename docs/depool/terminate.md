@@ -33,6 +33,7 @@ The first run calls the DePool's own `terminator`, signed with the DePool's key.
 - The result names the time of the next run: the start of that window, or 2 minutes later while the rounds are moving.
 - A DePool that validated every round is gone in the round after the one it is closed in.
 - Once the DePool is gone, the command says so and sends nothing.
+- After the close, `election start` is refused for this node, and `node status` names this command as the next step.
 - The setup stage does not change. Next, to start over: `wallet drop`.
 
 ## See also

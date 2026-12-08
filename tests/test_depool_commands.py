@@ -382,6 +382,40 @@ class WithdrawalCommandTests(unittest.TestCase):
         enable.assert_not_called()
         self.assertIn("PROXY 0 OF THE DEPOOL IS FROZEN", errors.getvalue())
 
+    def test_a_closed_or_gone_depool_refuses_the_election_schedule(self):
+        """It refuses every bid, so a schedule for it could only fail, run after run."""
+        gone = process.OperationError("Could not read DePool state")
+        cases = [
+            ({"pool_closed": True, "proxies": PROXIES}, None, {},
+             "validator01's DePool is closed and refuses every bid. Run evernode depool terminate -n validator01 "
+             "until it is gone; then, to start over, evernode wallet drop -n validator01"),
+            (None, gone, {"0:" + "b" * 64: "Nonexist"},
+             "validator01's DePool is gone: it was terminated, and nothing can be staked through it. "
+             "To start over, run evernode wallet drop -n validator01"),
+        ]
+        for read, raised, statuses, refused in cases:
+            with self.subTest(refused=refused[:40]):
+                with (
+                    patch("evernode.cli.require_root_privileges"),
+                    patch("evernode.cli.storage.NodeStateStore") as store,
+                    patch("evernode.cli.nodes.fetch_node_statistics",
+                          return_value={"sync_status": "synchronization_finished",
+                                        "timediff": 1, "shards_timediff": 1}),
+                    patch("evernode.cli.elections.enable_node_election_schedule") as enable,
+                    patch("evernode.scripts.top_up_proxies") as top_up,
+                    patch("evernode.scripts.read_depool_state", return_value=read, side_effect=raised),
+                    patch("evernode.scripts.read_account_status",
+                          side_effect=lambda _store, _config, address: statuses.get(address, "Active")),
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()) as errors,
+                ):
+                    store.return_value.load_node_config.return_value = operational_node()
+                    code = cli.main(["election", "start", "-n", "validator01", "--yes"])
+                self.assertEqual(code, 1)
+                self.assertIn(refused, errors.getvalue())
+                enable.assert_not_called()
+                top_up.assert_not_called()
+
     def start_elections(self, top_up, *argv):
         """election start on a DePool node whose proxies read as Active; TOP_UP
         is what the proxy top-up reports for proxy 0 (proxy 1 needs none)."""

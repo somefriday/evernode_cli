@@ -466,7 +466,8 @@ Read-only commands (`depool info`, `stake status`, `nominator info`, `denominato
 **A schedule is installed only for a finished setup.**
 
 - **Rule.** `election start` installs a schedule only for a node that has a role, is at stage
-  `imported` or `ready-for-elections`, is synchronized, and has no schedule yet.
+  `imported` or `ready-for-elections`, is synchronized, and has no schedule yet. A DePool validator's
+  DePool must read open ([SETUP-9](#setup-9)).
 - **Why.** A run against an unfinished setup can only fail, every interval.
 - **Enforced by.** `cli.main`, `elections.enable_node_election_schedule`.
 - **Checked by.** `tests/test_node_setup.py`, `tests/test_solo_validation.py`.
@@ -519,12 +520,13 @@ them in 0.6.31 ([SETUP-8](#setup-8)). The rule is kept below as it stood.
   the DePool's key from `keys/`, and only while the node has no election schedule that can bid.
   Every tick it sends goes from the Safe after the proxies are topped up, under the node's operation
   and election locks.
+  `election start` refuses a DePool that reads closed or is gone.
 - **Why.** Closing cannot be undone, and a closed DePool refuses every bid, so a schedule left
   running would only fail. A stake on its way back from the elector passes through a proxy, and a
   frozen proxy keeps it.
 - **Enforced by.** `wallets._terminate_profile`, `wallets._require_depool_key`,
-  `wallets.depool_terminate`, `setup_actions.ELECTION_LOCKED_ACTIONS`.
-- **Checked by.** `tests/test_depool_terminate.py`.
+  `wallets.depool_terminate`, `wallets.require_open_depool`, `setup_actions.ELECTION_LOCKED_ACTIONS`.
+- **Checked by.** `tests/test_depool_terminate.py`, `tests/test_depool_commands.py`.
 
 ### SETUP-10
 
