@@ -258,9 +258,10 @@ Command: [`complaint vote`](../complaint/vote.md). Code: `complaints.vote_compla
 
 **Logic**
 
-1. evernode gathers the keys as for config votes, and names the relay: the `--relay` wallet, else
-   the `-n` node's Safe, under the node's operation lock and with the election lock's path
-   (`--lock`). Without either it refuses.
+1. evernode gathers the keys as for config votes, and names the wallets that carry the votes: the
+   `--relay` wallet carries every vote; else each managed node's Safe carries its own, under that
+   node's operation lock, with its election lock's path (`--lock`, one per node). `--keyring` and
+   `--control` need `--relay`.
 2. The engine prints the complaint in short: its reason, the accused's address and key, the interval,
    the fine and its votes (`summary`). It does not recount: `show` does, and each voter decides. It
    refuses a complaint accepted already and an elector that does not save votes.
@@ -268,11 +269,12 @@ Command: [`complaint vote`](../complaint/vote.md). Code: `complaints.vote_compla
    validator. A validator that voted in this set already is skipped.
 4. Each node signs the 42 bytes `0x56744350 idx election chash`, from its key ring or over its
    control server. A vote's query id is the same at every try.
-5. A copy of the elector runs the votes from the relay's address. A vote it refuses stops the run with
-   nothing sent. It prints each answer, and whether the votes pass the complaint.
+5. A copy of the elector runs the votes one after another, each from its carrier's address. A vote
+   it refuses stops the run with nothing sent. It prints each answer, and whether the votes pass the
+   complaint.
 6. It says to check the evidence with `complaint show`, then asks, unless `--yes`.
-7. After the answer it takes the election lock. The relay then sends each vote with 1.5 tokens, and
-   the engine follows each to the elector's transaction and prints the answer.
+7. After the answer it takes every election lock it was given. Each carrier then sends its votes,
+   1.5 tokens each, and the engine follows each to the elector's transaction and prints the answer.
 
 **Result**
 

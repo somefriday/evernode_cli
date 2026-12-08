@@ -103,9 +103,10 @@ pub enum Cmd {
         /// show everything and send nothing
         #[arg(long)]
         dry_run: bool,
-        /// lock this file (flock) after the answer and before voting, and send nothing if it is held
+        /// lock these files (flock) after the answer and before voting, and send nothing if one is held;
+        /// repeatable, one for each node whose Safe carries a vote
         #[arg(long, value_name = "FILE")]
-        lock: Option<std::path::PathBuf>,
+        lock: Vec<std::path::PathBuf>,
     },
     /// Collect what the elector owes the filing wallet: the rewards of its complaints that passed
     Collect {

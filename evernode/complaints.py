@@ -93,11 +93,12 @@ def paid(args, options, rest, net, engine):
 
 def vote_complaint(args, options, rest, net, engine):
     """complaint vote: the keys of -n, --all, --keyring and --control, carried by the
-    -n node's Safe or the --relay wallet.
+    --relay wallet where one is named, else each managed node's own Safe.
 
     The elector takes a vote only as an internal message, so a wallet carries every
-    vote; it may be in any workchain. The node's Safe carries under the node's
-    operation lock, and the engine takes the election lock itself, after the answer.
+    vote; it may be in any workchain. A node's Safe carries under the node's
+    operation lock, and the engine takes each node's election lock itself, after
+    the answer.
     """
     store = None
     if options.name or options.all:
@@ -122,11 +123,22 @@ def vote_complaint(args, options, rest, net, engine):
     if options.relay:
         net["relay"] = voting.wallet_payer(Path(options.relay))
         return voting.run_engine(engine, "complaint", ["vote", *rest], net)
-    if not options.name:
+    if options.keyring or options.control:
         raise process.OperationError(
-            "The elector takes votes only as internal messages: name the wallet that carries them, "
-            "-n NAME for that node's Safe or --relay FILE"
+            "The elector takes votes only as internal messages: --keyring and --control need "
+            "--relay FILE, the wallet that carries them"
         )
+    if options.all:
+        # each managed node's vote goes through its own Safe, under that node's locks
+        with contextlib.ExitStack() as held:
+            locks = []
+            for node in sorted(net["nodes"], key=lambda node: node["name"]):
+                held.enter_context(store.acquire_operation_lock(node["name"]))
+                node["relay"] = voting.node_safe(store, store.load_node_config(node["name"]), masterchain=False)
+                lock = elections.election_lock_path(store, node["name"])
+                storage.validate_private_path(lock.parent)
+                locks += ["--lock", str(lock)]
+            return voting.run_engine(engine, "complaint", ["vote", *rest, *locks], net)
     with store.acquire_operation_lock(options.name):
         net["relay"] = voting.node_safe(store, store.load_node_config(options.name), masterchain=False)
         lock = elections.election_lock_path(store, options.name)

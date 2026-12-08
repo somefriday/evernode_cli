@@ -27,14 +27,16 @@ pub struct Voting {
     pub hash: String,
     pub yes: bool,
     pub dry_run: bool,
-    pub lock: Option<PathBuf>,
+    pub lock: Vec<PathBuf>,
 }
 
-/// One validator's vote, signed: its index, the node that signed it, and the message body.
+/// One validator's vote, signed: its index, the node that signed it (its name and place in the net), and the
+/// message body.
 #[derive(Clone)]
 pub struct Signed {
     pub idx: u16,
     pub node: String,
+    pub at: usize,
     pub body: Cell,
 }
 
@@ -42,24 +44,32 @@ fn words(status: i32) -> String {
     answers::words(Some(VOTED.wrapping_add(status as u32)), None, false)
 }
 
-/// The wallet that carries the votes: the net description's relay.
-fn carrier(net: &Net) -> Result<Wallet> {
-    let source = net.relay.as_ref().context("no wallet carries the votes, and the elector takes them only as internal messages: name one (-n NAME's Safe, or --relay FILE)")?;
-    Wallet::open(source)
+/// The wallet that carries each listed node's votes: the net description's relay where it names one, else the
+/// node's own (its Safe). The elector takes votes only as internal messages.
+fn carriers(net: &Net, nodes: impl IntoIterator<Item = usize>) -> Result<HashMap<usize, Wallet>> {
+    let mut carriers = HashMap::new();
+    for at in nodes {
+        let node = &net.nodes[at];
+        let source = net.relay.as_ref().or(node.relay.as_ref()).with_context(|| {
+            format!("{}: no wallet carries its vote, and the elector takes votes only as internal messages: name one with --relay FILE", node.name)
+        })?;
+        carriers.insert(at, Wallet::open(source)?);
+    }
+    Ok(carriers)
 }
 
 /// The votes of `ours`, the current validator keys the listed nodes hold, for complaint `chash` of `election`
 /// in the set `vset`: each signed by its node, offline from a key ring or by the node itself.
 pub fn sign(net: &Net, ours: &[(usize, u16, HashBytes)], vset: &HashBytes, election: u32, chash: &UInt256) -> Result<Vec<Signed>> {
     ours.iter()
-        .map(|(node, idx, key)| {
-            let node = &net.nodes[*node];
+        .map(|(at, idx, key)| {
+            let node = &net.nodes[*at];
             let signed = messages::vote_signed(messages::VOTE_TAG, *idx, election, chash)?;
             let signature = node.sign(key, signed.data())?;
             // the same query id at every try, so that a multisig carrier finds its own pending transaction
             let digest = Sha256::new().chain_update(chash.as_slice()).chain_update(vset.as_slice()).chain_update(idx.to_be_bytes()).finalize();
             let query = u64::from_be_bytes(digest[..8].try_into().expect("a sha256 has 8 bytes"));
-            Ok(Signed { idx: *idx, node: node.name.clone(), body: messages::vote_body(query, &signature, &signed)? })
+            Ok(Signed { idx: *idx, node: node.name.clone(), at: *at, body: messages::vote_body(query, &signature, &signed)? })
         })
         .collect()
 }
@@ -95,10 +105,14 @@ pub fn vote(net: &Net, v: Voting) -> Result<()> {
     let (done, todo): (Vec<_>, Vec<_>) = keys.ours.into_iter().partition(|(_, idx, _)| voted.contains(idx));
     done.iter().for_each(|(node, idx, _)| println!("#{idx} ({}) has voted on it in this set already", net.nodes[*node].name));
     ensure!(!todo.is_empty(), "every key here has voted on it in this set already; nothing sent");
-    let carrier = carrier(net)?;
+    let carriers = carriers(net, todo.iter().map(|(at, _, _)| *at))?;
     let signed = sign(net, &todo, &view.current.id(), election.id, &c.hash)?;
-    // the dry run, on a copy of the elector as it is now
-    let statuses = try_votes(&mut simulate::copy(&view, None)?, &carrier.address, &signed)?;
+    // the dry run, on a copy of the elector as it is now: one vote after another, each from its carrier
+    let mut copy = simulate::copy(&view, None)?;
+    let mut statuses = Vec::new();
+    for s in &signed {
+        statuses.extend(try_votes(&mut copy, &carriers[&s.at].address, std::slice::from_ref(s))?);
+    }
     let weight = |idx: u16| view.current.list.iter().find(|x| x.idx == idx).map_or(0, |x| x.weight);
     for (s, status) in signed.iter().zip(&statuses) {
         println!("#{} ({}), {} of the weight: the elector {}", s.idx, s.node, percent(weight(s.idx), view.current.total_weight), words(*status));
@@ -112,16 +126,19 @@ pub fn vote(net: &Net, v: Voting) -> Result<()> {
         println!("Dry run: nothing sent.");
         return Ok(());
     }
-    let question = format!("Vote for complaint {} with {} key(s), carried by {}?", short(&c.hash), signed.len(), carrier.name);
+    let mut names: Vec<&str> = signed.iter().map(|s| carriers[&s.at].name.as_str()).collect();
+    names.dedup();
+    let question = format!("Vote for complaint {} with {} key(s), carried by {}?", short(&c.hash), signed.len(), names.join(", "));
     if !v.yes && !crate::confirm(&question)? {
         bail!("nothing sent: the vote was declined");
     }
     // after the answer, so a question left open holds no election run up, and before the votes go
-    if let Some(path) = &v.lock {
+    for path in &v.lock {
         hold_lock(path)?;
     }
     let elector = view.cfg.elector_address()?;
     for s in &signed {
+        let carrier = &carriers[&s.at];
         match carrier.transfer(chain, &view.cfg, &elector, VOTE_VALUE, crate::proposal::from_ever(&s.body)?)? {
             Transfer::Sent(message) => {
                 let tx = chain.follow(&message)?;
@@ -129,7 +146,7 @@ pub fn vote(net: &Net, v: Voting) -> Result<()> {
                 println!("#{} ({}): the elector {} in transaction {}", s.idx, s.node, answers::words(answer, None, false), tx.hash);
             }
             Transfer::Pending { id, received, required } => {
-                println!("#{}: the relay's transaction {id:x} holds {received} of the {required} confirmations it needs; the vote goes once they are in", s.idx)
+                println!("#{}: {}'s transaction {id:x} holds {received} of the {required} confirmations it needs; the vote goes once they are in", s.idx, carrier.name)
             }
         }
     }

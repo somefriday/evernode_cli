@@ -75,6 +75,9 @@ pub struct Node {
     /// copy must be refreshed after every election, when the node adds the next key
     #[serde(default)]
     pub keyring: Option<PathBuf>,
+    /// the wallet that carries this node's votes to the elector (its Safe), before the net's relay
+    #[serde(default)]
+    pub relay: Option<wallet::Source>,
     /// command prefix that runs `console` next to the node, for `review-elector --node`
     #[serde(default)]
     pub exec: Option<Vec<String>>,
@@ -245,7 +248,7 @@ mod tests {
     #[test]
     fn a_node_never_elected_holds_no_key() {
         let path = std::env::temp_dir().join(format!("evernode-vote-keyring-{}.json", std::process::id()));
-        let node = Node { name: "n".into(), control: None, address: None, keyring: Some(path.clone()), exec: None, console_config: default_console_config() };
+        let node = Node { name: "n".into(), control: None, address: None, keyring: Some(path.clone()), relay: None, exec: None, console_config: default_console_config() };
         for (json, keys) in [(r#"{"validator_key_ring": null}"#, 0), ("{}", 0), (r#"{"validator_key_ring": {"a2V5": {"pvt_key": null}}}"#, 1)] {
             std::fs::write(&path, json).unwrap();
             assert_eq!(node.keyring().unwrap().unwrap().len(), keys, "{json}");

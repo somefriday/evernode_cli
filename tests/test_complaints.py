@@ -202,7 +202,7 @@ class ComplaintGroupTests(unittest.TestCase):
         self.assertIn("complaint vote signs with validator keys: -n NAME or --all", out)
         ring = self.private("ring.json", {"validator_key_ring": {}})
         code, out = self.cast("--keyring", str(ring))
-        self.assertIn("The elector takes votes only as internal messages: name the wallet that carries them", out)
+        self.assertIn("The elector takes votes only as internal messages: --keyring and --control need --relay FILE", out)
         code, out = self.cast("-n", "validator01", "--all")
         self.assertEqual(code, 2)
         self.assertEqual(self.calls(), [])
@@ -230,6 +230,23 @@ class ComplaintGroupTests(unittest.TestCase):
         self.assertEqual([node["name"] for node in call["net"]["nodes"]], ["validator01"])
         code, out = self.cast("-n", "validator01")
         self.assertIn("Use sudo evernode complaint vote with -n or --all", out)
+
+    def test_each_managed_node_s_safe_carries_its_own_vote(self):
+        state, store = self.managed_node(validator_type="depool")
+        store.list_node_names.return_value = ["validator01"]
+        with (
+            patch("evernode.complaints.storage.NodeStateStore", return_value=store),
+            patch("evernode.storage.validate_private_path"),
+        ):
+            code, out = self.cast("--all", euid=0)
+        self.assertEqual(code, 0, out)
+        store.acquire_operation_lock.assert_called_once_with("validator01")
+        [call] = self.calls()
+        argv = call["argv"]
+        self.assertEqual(argv[argv.index("--lock") + 1], str(state / "nodes" / "validator01" / "elections" / "evernode-election.lock"))
+        self.assertNotIn("relay", call["net"])
+        [node] = call["net"]["nodes"]
+        self.assertEqual(node["relay"]["address"], ADDRESS)
 
     def test_the_engine_votes_after_the_answer_and_the_lock(self):
         source = (Path(__file__).resolve().parents[1] / "vote/src/complaint/vote.rs").read_text()
