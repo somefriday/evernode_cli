@@ -62,6 +62,8 @@ comments, tests and bug reports refer to it by that id. The format is in [rules.
 | [VOTE-3](#vote-3)     | One vote pass at a time.                                              |
 | [VOTE-4](#vote-4)     | A counted vote is recorded at once.                                   |
 | [VOTE-5](#vote-5)     | The engine's version is pinned.                                       |
+| [CMP-1](#cmp-1)       | A validator is one entry, named by its wallet.                        |
+| [CMP-2](#cmp-2)       | A complaint fines the validator its evidence counts.                  |
 
 ## Access and secrets
 
@@ -928,6 +930,32 @@ The feature these rules belong to is in [voting.md](voting.md).
 - **Why.** The description evernode writes and the report it reads change with the engine.
 - **Enforced by.** `voting.find_engine`.
 - **Checked by.** `tests/test_voting.py`.
+
+## Complaints
+
+### CMP-1
+
+**A validator is one entry, named by its wallet.**
+
+- **Rule.** `complaint count`, `show`, `list`, `file` and `vote` name a validator by the account whose own
+  external message set off its bids, followed back from each bid the elector kept, three accounts at
+  most; past three, by the bid's sender. A chain the endpoint cannot follow stops the command.
+- **Why.** A DePool's two proxies and a denominator's two pools are one validator. A name read from a
+  contract's own data, or from a bid the elector did not keep, could put one validator's blocks under
+  another's name.
+- **Enforced by.** `Graphql::bids`, `history::Wallets`.
+- **Checked by.** `vote/src/graphql.rs`, `vote/src/complaint/history.rs`.
+
+### CMP-2
+
+**A complaint fines the validator its evidence counts.**
+
+- **Rule.** `file` fines the newest stake the elector holds of the wallet given, or the stake under the
+  key given, and its evidence counts the keys of the wallet behind that stake over the interval. `show`
+  and `vote` name that wallet from the accused key, and `show` recounts the same keys.
+- **Why.** Voters judge the numbers of the validator the fine falls on.
+- **Enforced by.** `file::file`, `history::newest_stake`, `complaint::recount`.
+- **Checked by.** `vote/src/complaint/history.rs`.
 
 ## What is not guaranteed
 

@@ -47,16 +47,16 @@ Commands: [`complaint list`](../complaint/list.md), [`complaint show`](../compla
    param 34's total.
 5. The votes reset when the next set becomes current: at param 36's start, else at the current
    set's planned end.
-6. Both name the accused by the address its frozen stake came from; one that answers a DePool
-   proxy's `getProxyInfo` is shown as the DePool (`history::depools`).
+6. Both name the accused by its wallet, which the bids of the elections the elector holds name for its
+   key, as in step 2 of Count a validator's blocks (`history::Wallets::held`).
 7. `show` takes the complaint whose hash starts with the given hex digits, 8 or more. None, or more
    than one, is refused.
 8. `show` recounts a description in the evidence layout (below) over its pinned blocks, as Count a
-   validator's blocks counts the accused's address over the whole interval, the accused's own key
+   validator's blocks counts the accused's wallet over the whole interval, the accused's own key
    always among the keys (`recount`). The pinned blocks must be the interval's first and last. A
    recount of more than two rounds asks first, unless `--yes` (`ask_reads`). Any other
    description it shows by size and hash.
-9. `show` names the other complaints against the same address in any election the elector holds.
+9. `show` names the other complaints against the same wallet in any election the elector holds.
 10. Both warn when the elector does not save votes: steps 1 to 3 of the simulation below, on a
     complaint against the largest stake of the newest election.
 
@@ -82,20 +82,23 @@ Commands: [`complaint count`](../complaint/count.md), and the recount in
 1. The rounds: the masterchain's key blocks from two rounds before `--from` to `--to`, with the set
    each holds (param 34). A round runs from the first key block that holds its set to the first that
    holds the next (`history::rounds`).
-2. The owners: a bid's sender owns the key it names, and a sender that answers a DePool proxy's
-   `getProxyInfo` counts as that DePool. The bids are those the elector kept of at least param 17's
+2. The wallets: a key's validator is named by its wallet, the account whose own external message set
+   off the key's bid. From the bid the endpoint gives its sender's transaction, the message that
+   started it and that message's sender, and so on, until a transaction an external message started:
+   three accounts at most (a wallet that stakes itself; a pool and its validator wallet; a DePool's
+   proxy, the DePool and its validator wallet), else the bid's sender (`Bid::wallet`). A chain the
+   endpoint cannot follow stops the count. The bids are those the elector kept of at least param 17's
    smallest minimum stake, from an hour before the first election opened (param 15) to the last set's
    start, paged by logical time; messages that share one are kept by their ids. A bid the elector
    aborted on, or sent back with op 0xee6f454c, as it does one with a bad signature or a key that bid
-   from another address, names nobody (`Graphql::bids`).
-   - Without `--validator`, every bid, in one pass (`history::owners`).
-   - With it, only the bids the validator's own addresses sent (`history::owners_of`): the owner is
-     found first (step 3), and a DePool's addresses are its two proxies, which its `getDePoolInfo`
-     names (`history::staking_of`).
-3. `--validator` (`history::Whose::resolve`): an address, a proxy standing for its DePool; the start of
-   an address, 8 hex digits or more, among the owners of the newest round's election; a key or its
-   start, named by its own election's bids, or followed alone where no bid names it. `show` and
-   `file` start from the address the frozen stake came from.
+   from another address, names nobody (`Graphql::bids`). The bids of the elections whose stakes the
+   elector holds are read too, of param 17's minimum stake now, and windows that overlap once
+   (`history::held_window`, `history::Wallets::read`).
+3. `--validator` (`history::Whose::resolve`): a wallet, an account its bids passed through (a pool, a
+   DePool or its proxy), or the start of one, 8 hex digits or more, by the bids of the newest round's
+   election; a whole address none of them passed through is taken as a wallet. A key or its start,
+   named by its own election's bids, or followed alone where no bid names it. `show` and `file` start
+   from the wallet the frozen stake's key names.
 4. The interval's ends, once (`count::pins`): the endpoint gives the first masterchain block made at
    or after `--from`, the first at or after `--to`, and its newest block; the interval must end 60 s
    or more before the newest one, so that every shardchain block made in it has reached the
@@ -117,23 +120,24 @@ Commands: [`complaint count`](../complaint/count.md), and the recount in
 8. Each part's counts, its share times all blocks (the expected blocks), and what was missed: the
    expected less the made.
 9. The sums over the parts, judged as one count: the estimate, below (`count::count_range`,
-   `rule::judged`). Over more than one round the output has a line per round, then the sums.
+   `rule::judged`). Over more than one round the output has a line per round, then the sums. It names
+   the stake a complaint would fine: the newest the elector holds under the validator's keys, of two
+   in one election the greater key's, or none (`history::newest_stake`).
 10. The reward: for each part, the fees the elector received from the zero address then, which it
     adds to the validating set's bonuses and pays out by stake (in the query of step 6), times the keys'
     weight over the set's total weight (`count::reward`); a set's weights are in proportion to its
     stakes. The eighth of the elector's reserve a set gets when it starts is left out.
 11. Without `--validator`, every key of each round's set is counted, 20 keys to a query
-    (`count::tally`), and the counts and rewards are summed by owner as step 2 names them, a key no
+    (`count::tally`), and the counts and rewards are summed by wallet as step 2 names them, a key no
     bid names on its own (`count::count_all`). The rows go worst first, by the part of the share made
-    on the chain each is judged by.
-12. Before the count, the reads still to come are planned and the question is asked: for one
-    validator after steps 1 to 3; for every validator after step 1, with one count of the bids,
-    whose pages of 50 each start again at the last bid of the one before. A query per 20 keys of
-    each part follows (`count::range_reads`, `count::all_reads`, `version::reads`). Bids that share
-    a logical time at a page's end can take a page more, and the DePool proxies' pages are added
-    once the bids name the addresses. Each query is one read; when stderr is a terminal, one line
-    there shows the reads done of those planned and what is read, and is cleared at the end
-    (`progress`).
+    on the chain each is judged by. Each row's key is the first 8 hex digits of step 9's, `-` for none.
+12. Before the count, after steps 1 and 3, the reads still to come are planned and the question is
+    asked: the bids' pages, from one count of each window's, each page of 50 starting again at the
+    last bid of the one before; then a query per 20 keys of each part, and for one validator one a
+    part at most, since which parts hold its keys is known once the bids are read
+    (`count::all_reads`, `version::reads`). Bids that share a logical time at a page's end can take a
+    page more. Each query is one read; when stderr is a terminal, one line there shows the reads done
+    of those planned and what is read, and is cleared at the end (`progress`).
 
 **The estimate**
 
@@ -182,16 +186,16 @@ pinned blocks have other hashes on the chain, or do not bound the interval, is r
 into each block it makes (`gen_software_version`; 60 for ever-node 0.60) when param 8 enables
 version reports, as mainnet's does.
 
-1. Rounds, owners and the validator as in steps 1 to 3 above.
+1. Rounds, wallets and the validator as in steps 1 to 3 above.
 2. For each round's part, one query per 20 keys reads, for every key of the set, how many blocks it
    made on any chain and the lowest and highest version among them, the first also the fees
    (`Graphql::versions`).
 3. The part of the set's weight whose highest version is N or newer: the context in each round's
    line and the table's head.
 4. A round of the validator is behind when its blocks' highest version is below N, and without blocks
-   when it made none. Several keys of one owner in one set count together.
+   when it made none. Several keys of one wallet in one set count together.
 5. The reward as in step 10. There is no estimate: the counts are for validators to judge.
-6. Without `--validator`, every owner, the most rounds behind first.
+6. Without `--validator`, every wallet, the most rounds behind first, with the key of step 11.
 
 Its evidence: one cell of 784 bits, `node_versions#45764e56 from:uint32 to:uint32 first:uint32
 first_hash:bits256 last:uint32 last_hash:bits256 version:uint32 rounds:uint16 behind:uint16
@@ -248,13 +252,15 @@ Command: [`complaint file`](../complaint/file.md). Code: `complaints.paid`; in t
    masterchain. With `-n` it holds the node's operation lock, and passes the election lock's path to
    the engine (`--lock`).
 2. The engine checks every flag before it reads anything.
-3. An interval of more than two rounds asks first, unless `--yes`. The rounds and owners come as in
-   Count a validator's blocks, and `--validator` names the validator.
-4. The stake to fine: the newest one the elector holds whose address, a DePool's proxy taken as the
-   DePool, is that validator's, or whose key is the key given where no bid names its owner. None is
-   refused: a complaint can fine only a stake the elector holds. Its key is the accused.
-5. The count gives the evidence as a voter recounts it: the keys of the owner that stake names, and
-   the accused's own key. The severity is 2 when the estimate is severe and 1 otherwise; the elector
+3. An interval of more than two rounds asks first, unless `--yes`. The rounds come as in Count a
+   validator's blocks.
+4. The stake to fine, by the bids of the elections the elector holds (`history::Wallets::held`): for a
+   wallet, an account its bids passed through, or the start of one, the newest stake the elector holds
+   of that wallet; for a key or its start, the stake under that key (`history::newest_stake`,
+   `accused`). None is refused: a complaint can fine only a stake the elector holds. Its key is the
+   accused.
+5. The count gives the evidence as a voter recounts it: the keys of the wallet the accused key's bid
+   names, and the accused's own key. The severity is 2 when the estimate is severe and 1 otherwise; the elector
    does not read it.
 6. A copy of the elector takes the complaint from the paying wallet's address, with exactly what
    `complaint_storage_price` asks, then two votes of one stand-in key. A refusal, or an elector that
@@ -299,7 +305,7 @@ Command: [`complaint vote`](../complaint/vote.md). Code: `complaints.vote_compla
    `--relay` wallet carries every vote; else each managed node's Safe carries its own, under that
    node's operation lock, with its election lock's path (`--lock`, one per node). `--keyring` and
    `--control` need `--relay`.
-2. The engine prints the complaint in short: its reason, the accused's address and key, the interval,
+2. The engine prints the complaint in short: its reason, the accused's wallet and key, the interval,
    the fine and its votes (`summary`). It does not recount: `show` does, and each voter decides. It
    refuses a complaint accepted already and an elector that does not save votes.
 3. The keys are each listed node's keys that param 34 holds (`campaign::held_keys`), one vote per

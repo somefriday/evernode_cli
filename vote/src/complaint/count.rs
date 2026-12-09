@@ -225,13 +225,6 @@ pub fn parts_of<'a>(rounds: impl IntoIterator<Item = &'a Round>, (from, to): (u3
     rounds.into_iter().map(move |r| (r, from.max(r.start), r.end.map_or(to, |end| to.min(end)))).filter(|(_, start, end)| start < end)
 }
 
-/// The reads [`count_range`] takes: the interval's ends (one with the blocks a recount is given), and one query per
-/// 20 keys counted in each round's part that holds any.
-pub fn range_reads<'a>(rounds: impl IntoIterator<Item = &'a Round>, counted: impl Fn(&HashBytes) -> bool, range: (u32, u32), pinned: bool) -> usize {
-    let ends = if pinned { 1 } else { 2 };
-    ends + parts_of(rounds, range).map(|(r, _, _)| r.set.list.iter().filter(|v| counted(&v.public_key)).count().div_ceil(KEYS_PER_QUERY)).sum::<usize>()
-}
-
 /// The reads [`count_all`] takes: the interval's ends, and one query per 20 keys of each round's part.
 pub fn all_reads<'a>(rounds: impl IntoIterator<Item = &'a Round>, range: (u32, u32)) -> usize {
     2 + parts_of(rounds, range).map(|(r, _, _)| r.set.list.len().div_ceil(KEYS_PER_QUERY).max(1)).sum::<usize>()
@@ -327,7 +320,7 @@ pub struct Row {
 }
 
 /// Every validator elected in a round of `from..to`, with its sums over the rounds it was in the set: each key
-/// counted for the owner `whose` names. Also the range's first and last masterchain blocks and all its blocks
+/// counted for the validator `whose` names. Also the range's first and last masterchain blocks and all its blocks
 /// on each chain.
 pub fn count_all(
     chain: &Graphql,

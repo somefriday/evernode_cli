@@ -41,15 +41,6 @@ pub fn doing(what: impl Into<String>) {
     }
 }
 
-/// `more` reads to come that were not known at the start.
-pub fn add(more: usize) {
-    let mut line = LINE.lock().expect("the progress line");
-    if let Some(l) = line.as_mut() {
-        l.total += more;
-        draw(l);
-    }
-}
-
 /// One read done: the GraphQL client says so after each query.
 pub fn read() {
     let mut line = LINE.lock().expect("the progress line");

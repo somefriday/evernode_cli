@@ -10,7 +10,7 @@ evernode complaint list
 
 ## What it does
 
-Reads the elector's storage through the GraphQL endpoint. Prints each election whose stakes the elector still holds, with when it pays them out, and one line per complaint: its hash, the address the accused stakes from (a DePool's proxy shown as the DePool), the fine it would take now, and where its votes stand. Changes nothing.
+Reads the elector's storage through the GraphQL endpoint. Prints each election whose stakes the elector still holds, with when it pays them out, and one line per complaint: its hash, the accused's wallet as `complaint count` shows it, the fine it would take now, and where its votes stand. Changes nothing.
 
 ## Flags
 

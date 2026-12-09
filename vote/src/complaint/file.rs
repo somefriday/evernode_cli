@@ -5,15 +5,14 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail, ensure};
 use ever_block::{Cell, UInt256};
-use tycho_types::models::StdAddr;
 use tycho_types::prelude::HashBytes;
 
 use super::count::{self, Interval, Round, When};
-use super::history;
+use super::history::{self, Wallets, Whose};
 use super::version;
 use super::rule::Estimate;
 use super::simulate::{self, Plan};
-use super::{View, ask_reads, asked, data, parse_share, parse_tokens, percent, staker, tokens};
+use super::{View, accused, accused_name, as_key, ask_reads, asked, bid_reads, data, parse_share, parse_tokens, percent, tokens};
 use crate::campaign::hold_lock;
 use crate::elector::sandbox::Sandbox;
 use crate::elector::storage::{self, Complaint};
@@ -87,37 +86,31 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
     let (from, to) = (interval.from, interval.to);
     let elected_for = view.cfg.election_timing()?.elected_for;
     let pasts = history::rounds(chain, elected_for, from, to)?;
-    let (whose, _) = history::Whose::resolve(&f.validator, chain, &view.cfg, &pasts)?;
-    // the stake to fine: the newest the elector still holds of that validator, its owner named by the stake
-    let stakers: Vec<StdAddr> = view.storage.past.iter().flat_map(|e| e.frozen.values().map(staker)).collect();
-    let depools = history::depools(chain, &view.cfg, &stakers)?;
-    let owner_of = |frozen: &storage::Frozen| depools.get(&staker(frozen)).cloned().unwrap_or_else(|| staker(frozen));
-    let (election, key, frozen) = view
-        .storage
-        .past
-        .iter()
-        .flat_map(|e| e.frozen.iter().map(move |(key, frozen)| (e, key, frozen)))
-        .filter(|(_, key, frozen)| match &whose {
-            history::Whose::Owner(owner) => owner_of(frozen) == owner.clone(),
-            history::Whose::Key(wanted) => key.as_slice() == wanted.as_slice(),
-        })
-        .max_by_key(|(e, _, _)| e.id)
-        .context("the elector holds no stake of this validator: a complaint can fine only a stake it still holds")?;
+    // the stake to fine, by the bids of the elections the elector holds: a wallet's newest, or a key's own
+    let book = Wallets::held(chain, &view.cfg, &view.storage)?;
+    let target = match f.validator.contains(':') {
+        true => Whose::Wallet(book.named(f.validator.trim())?),
+        false => Whose::Key(as_key(&accused(&view.storage, &f.validator, None)?.1)),
+    };
+    let (election, key, frozen) =
+        history::newest_stake(&view.storage, &target, &book).context("the elector holds no stake of this validator: a complaint can fine only a stake it still holds")?;
     let (key, stake) = (key.clone(), frozen.stake);
-    // counted as a voter recounts it: the keys of the owner the frozen stake names, and the accused's own
-    let (owner, staking) = history::staking_of(chain, &view.cfg, &staker(frozen))?;
-    let owners = history::owners_of(chain, &view.cfg, &pasts, &owner, &staking)?;
-    let whose = history::Whose::Owner(owner.clone());
-    let accused = HashBytes(*key.as_slice());
+    let accused = as_key(&key);
+    // counted as a voter recounts it: the keys of the wallet behind that stake, and the accused's own
+    let whose = Whose::of(&accused, &book);
+    let window = history::bid_window(&pasts);
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
     let elector = view.cfg.elector_address()?;
-    let counted = |k: &HashBytes| *k == accused || whose.holds(k, &owners);
-    let reads = match version {
-        None => count::range_reads(&rounds, counted, (from, to), false),
+    // which parts hold its keys is known once the bids are read: one query a part at most
+    let counting = match version {
+        None => 2 + count::parts_of(&rounds, (from, to)).count(),
         Some(_) => version::reads(&rounds, (from, to)) + 2,
     };
+    let reads = bid_reads(chain, &view.cfg, &[window])? + counting;
     ask_reads(rounds.len(), (from, to), reads, f.yes)?;
-    let shown = crate::progress::start(reads, "the interval's ends");
+    let shown = crate::progress::start(reads, "the bids");
+    let wallets = Wallets::read(chain, &view.cfg, &[window])?;
+    let counted = |k: &HashBytes| *k == accused || whose.holds(k, &wallets);
     let (description, severity, mut lines) = match version {
         None => {
             let (parts, count, earned) = count::count_range(chain, &rounds, &view.cfg.catchain()?, &elector, counted, (from, to), None)?;
@@ -125,7 +118,7 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
             let [mc, shard] = count.chains();
             let held = parts.iter().filter(|p| !p.counts.is_empty()).count();
             let lines = vec![
-                format!("Complaint against {owner}, missed blocks: key {}, whose stake election {} holds.", key.to_hex_string(), election.id),
+                format!("Complaint against {}, missed blocks: the stake election {} holds.", accused_name(&key, &book), election.id),
                 format!("Its blocks {}: in the set in {held} of {} rounds.", count.evidence.interval(), parts.len()),
                 format!("  masterchain  {mc}"),
                 format!("  shardchains  {shard}"),
@@ -141,7 +134,7 @@ pub fn file(net: &Net, f: Filing) -> Result<()> {
             let versions = version::evidence(chain, &t, version, from, to, None)?;
             interval.check_pins(&versions.first, &versions.last)?;
             let lines = vec![
-                format!("Complaint against {owner}, outdated node: key {}, whose stake election {} holds.", key.to_hex_string(), election.id),
+                format!("Complaint against {}, outdated node: the stake election {} holds.", accused_name(&key, &book), election.id),
                 format!("Its blocks {}: {}.", versions.interval(), versions.numbers()),
                 format!("  earned       {} tokens, its pool's part of the fees the elector took then", count::tokens_tenth(t.reward)),
             ];

@@ -13,6 +13,7 @@ use std::collections::HashSet;
 
 use anyhow::{Context, Result, bail, ensure};
 use tycho_types::models::{Account, AccountState, CatchainConfig, OptionalAccount, StdAddr};
+use tycho_types::num::Tokens;
 use tycho_types::prelude::*;
 
 pub use crate::timeline::{ElectionTiming, Timeline};
@@ -105,6 +106,11 @@ impl ConfigAccount {
     /// p36: the next validator set, once elected; it becomes p34 at its `utime_since`.
     pub fn next_vset(&self) -> Result<Option<ValidatorSet>> {
         self.param(36)?.map(ValidatorSet::parse).transpose()
+    }
+
+    /// p17: the smallest stake the elector takes from a validator.
+    pub fn min_stake(&self) -> Result<u128> {
+        Ok(Tokens::load_from(&mut self.required(17)?.as_slice()?)?.into_inner())
     }
 
     /// p28: how ever-node draws each shard's group of validators.

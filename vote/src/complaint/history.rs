@@ -1,42 +1,19 @@
-//! Rounds and owners over any range of the chain: each validator set from the key block that installed it,
-//! each key's owner from the bid that staked for it, and a DePool's two proxies shown as the DePool. Keys
-//! change every election; the owner is what lasts.
+//! Rounds and validators over any range of the chain: each validator set from the key block that installed it, and
+//! each key's validator from the bid the elector kept for it. A validator is named by its wallet, the account whose
+//! own external message set the bid off: a wallet that stakes itself, a pool's validator wallet, or a DePool's
+//! (`Bid::wallet`). Keys change every election; the wallet is what lasts.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::HashMap;
 
 use anyhow::{Result, bail, ensure};
-use tycho_types::abi::{AbiValue, Contract};
-use tycho_types::models::{AnyAddr, StdAddr};
+use ever_block::UInt256;
+use tycho_types::models::StdAddr;
 use tycho_types::prelude::*;
 
 use super::count::Round;
 use crate::config::ConfigAccount;
-use crate::graphql::{Graphql, KeySet};
-
-/// The one getter of a DePool this reads (DePool.sol `getDePoolInfo`), for its proxies.
-static DEPOOL: LazyLock<Contract> = LazyLock::new(|| {
-    serde_json::from_str(
-        r#"{"ABI version": 2, "version": "2.2", "header": ["time", "expire"], "functions": [{"name": "getDePoolInfo", "inputs": [],
-            "outputs": [{"name": "poolClosed", "type": "bool"}, {"name": "minStake", "type": "uint64"}, {"name": "validatorAssurance", "type": "uint64"},
-            {"name": "participantRewardFraction", "type": "uint8"}, {"name": "validatorRewardFraction", "type": "uint8"},
-            {"name": "balanceThreshold", "type": "uint64"}, {"name": "validatorWallet", "type": "address"}, {"name": "proxies", "type": "address[]"},
-            {"name": "stakeFee", "type": "uint64"}, {"name": "retOrReinvFee", "type": "uint64"}, {"name": "proxyFee", "type": "uint64"}]}],
-            "events": [], "data": [], "fields": []}"#,
-    )
-    .expect("the DePool ABI parses")
-});
-
-/// The one getter of a DePool's proxy this reads (DePoolProxy.sol `getProxyInfo`).
-static PROXY: LazyLock<Contract> = LazyLock::new(|| {
-    serde_json::from_str(
-        r#"{"ABI version": 2, "version": "2.2", "header": ["time"], "functions": [{"name": "getProxyInfo", "inputs": [],
-            "outputs": [{"name": "depool", "type": "address"}, {"name": "minBalance", "type": "uint64"}]}],
-            "events": [], "data": [], "fields": []}"#,
-    )
-    .expect("the proxy ABI parses")
-});
+use crate::elector::storage::{self, Storage};
+use crate::graphql::{Bid, Graphql, KeySet};
 
 /// A round of the chain's history, with what its election went by.
 pub struct Past {
@@ -78,178 +55,151 @@ fn installed(key_sets: Vec<KeySet>, from: u32, to: u32) -> Result<Vec<Past>> {
     Ok(rounds)
 }
 
-/// Who staked for the keys of `rounds`, and the DePool each proxy among them serves.
+/// Where bids are read: from `from` to `to`, of `min_stake` or more.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Window {
+    pub from: u32,
+    pub to: u32,
+    pub min_stake: u128,
+}
+
+/// Where the bids of the rounds' elections are: from an hour before the first one opened to the last set's start, of
+/// the smallest stake any of them took.
+pub fn bid_window(rounds: &[Past]) -> Window {
+    let from = rounds.iter().map(|p| p.round.set.utime_since.saturating_sub(p.elections_start_before.saturating_add(3_600))).min().unwrap_or(0);
+    let to = rounds.iter().map(|p| p.round.set.utime_since).max().unwrap_or(0);
+    Window { from, to, min_stake: rounds.iter().map(|p| p.min_stake).min().unwrap_or(0) }
+}
+
+/// Where the bids of the elections whose stakes the elector holds are, of param 17's minimum stake; none while it
+/// holds no stake.
+pub fn held_window(cfg: &ConfigAccount, storage: &Storage) -> Result<Option<Window>> {
+    let ids = || storage.past.iter().map(|e| e.id);
+    let (Some(first), Some(last)) = (ids().min(), ids().max()) else { return Ok(None) };
+    let from = first.saturating_sub(cfg.election_timing()?.start_before.saturating_add(3_600));
+    Ok(Some(Window { from, to: last, min_stake: cfg.min_stake()? }))
+}
+
+/// `windows` in order, those that overlap made one.
+pub fn merged(mut windows: Vec<Window>) -> Vec<Window> {
+    windows.sort_by_key(|w| w.from);
+    let mut merged: Vec<Window> = Vec::new();
+    for w in windows {
+        match merged.last_mut() {
+            Some(last) if w.from <= last.to => *last = Window { from: last.from, to: last.to.max(w.to), min_stake: last.min_stake.min(w.min_stake) },
+            _ => merged.push(w),
+        }
+    }
+    merged
+}
+
+/// The wallets behind keys, by the bids the elector kept.
 #[derive(Default)]
-pub struct Owners {
-    /// each key's owner, a DePool's proxies shown as the DePool
-    pub of: HashMap<HashBytes, StdAddr>,
-    /// proxy → DePool
-    pub depools: HashMap<StdAddr, StdAddr>,
+pub struct Wallets {
+    /// each key's wallet
+    of: HashMap<HashBytes, StdAddr>,
+    /// each account a bid passed through, the wallet itself among them, with its wallet
+    through: HashMap<StdAddr, StdAddr>,
 }
 
-/// Where the bids of the rounds' elections are: from an hour before the first one opened to the last set's
-/// start; and the smallest stake any of them took.
-pub fn bid_window(rounds: &[Past]) -> (u32, u32, u128) {
-    let open = rounds.iter().map(|p| p.round.set.utime_since.saturating_sub(p.elections_start_before.saturating_add(3_600))).min().unwrap_or(0);
-    let last = rounds.iter().map(|p| p.round.set.utime_since).max().unwrap_or(0);
-    (open, last, rounds.iter().map(|p| p.min_stake).min().unwrap_or(0))
-}
+impl Wallets {
+    /// The wallets behind every bid the elector kept in `windows`.
+    pub fn read(chain: &Graphql, cfg: &ConfigAccount, windows: &[Window]) -> Result<Self> {
+        crate::progress::doing("the bids");
+        let elector = cfg.elector_address()?;
+        let mut wallets = Wallets::default();
+        for w in windows {
+            chain.bids(&elector, w.min_stake, w.from, w.to)?.into_iter().for_each(|bid| wallets.add(bid));
+        }
+        Ok(wallets)
+    }
 
-/// Each key's owner, from every bid the elector received over the rounds, in one pass: the sender of the bid that
-/// names it. For the table, which needs every validator's.
-pub fn owners(chain: &Graphql, cfg: &ConfigAccount, rounds: &[Past]) -> Result<Owners> {
-    let (from, to, min_stake) = bid_window(rounds);
-    let keys: HashSet<HashBytes> = rounds.iter().flat_map(|p| p.round.set.list.iter().map(|v| v.public_key)).collect();
-    crate::progress::doing("the bids");
-    let mut of: HashMap<HashBytes, StdAddr> =
-        chain.bids(&cfg.elector_address()?, min_stake, from, to, None)?.into_iter().filter(|(key, _)| keys.contains(key)).collect();
-    let mut staking: Vec<StdAddr> = of.values().cloned().collect();
-    staking.sort_by_key(|a| a.to_string());
-    staking.dedup();
-    // their pages are known only now: a DePool stakes through two proxies
-    crate::progress::add(staking.len().div_ceil(crate::graphql::PAGE));
-    crate::progress::doing("the DePool proxies");
-    let depools = depools(chain, cfg, &staking)?;
-    for owner in of.values_mut() {
-        if let Some(depool) = depools.get(owner) {
-            *owner = depool.clone();
+    /// The wallets behind the stakes the elector holds, by the bids of its elections.
+    pub fn held(chain: &Graphql, cfg: &ConfigAccount, storage: &Storage) -> Result<Self> {
+        Self::read(chain, cfg, &held_window(cfg, storage)?.into_iter().collect::<Vec<_>>())
+    }
+
+    fn add(&mut self, bid: Bid) {
+        let wallet = bid.wallet().clone();
+        self.through.extend(bid.chain.into_iter().map(|account| (account, wallet.clone())));
+        self.of.insert(bid.key, wallet);
+    }
+
+    /// The wallet behind `key`.
+    pub fn of(&self, key: &HashBytes) -> Option<&StdAddr> {
+        self.of.get(key)
+    }
+
+    /// The wallet `text` names: a wallet, an account a bid passed through (a pool, a DePool or its proxy), or the
+    /// start of one, 8 hex digits or more after the workchain; a whole address no bid passed through is taken as a
+    /// wallet.
+    pub fn named(&self, text: &str) -> Result<StdAddr> {
+        if let Ok(address) = text.parse::<StdAddr>() {
+            return Ok(self.through.get(&address).cloned().unwrap_or(address));
+        }
+        let hex = text.split_once(':').map_or("", |(_, hex)| hex);
+        ensure!(hex.len() >= 8 && hex.chars().all(|c| c.is_ascii_hexdigit()), "{text} is not an address, nor its start with 8 hex digits or more");
+        let wanted = text.to_ascii_lowercase();
+        let mut found: Vec<&StdAddr> = self.through.iter().filter(|(account, _)| account.to_string().starts_with(&wanted)).map(|(_, wallet)| wallet).collect();
+        found.sort_by_key(|wallet| wallet.to_string());
+        found.dedup();
+        match found.as_slice() {
+            [one] => Ok((*one).clone()),
+            [] => bail!("no bid read came through an address starting with {text}: give the whole address"),
+            _ => bail!("{} validators have an address starting with {text}: give more of it", found.len()),
         }
     }
-    Ok(Owners { of, depools })
 }
 
-/// One owner's keys over the rounds, from only the bids its staking addresses sent: about one read per 50 rounds.
-pub fn owners_of(chain: &Graphql, cfg: &ConfigAccount, rounds: &[Past], owner: &StdAddr, staking: &[StdAddr]) -> Result<Owners> {
-    let (from, to, min_stake) = bid_window(rounds);
-    let keys: HashSet<HashBytes> = rounds.iter().flat_map(|p| p.round.set.list.iter().map(|v| v.public_key)).collect();
-    let of = chain
-        .bids(&cfg.elector_address()?, min_stake, from, to, Some(staking))?
-        .into_iter()
-        .filter(|(key, _)| keys.contains(key))
-        .map(|(key, _)| (key, owner.clone()))
-        .collect();
-    let depools = staking.iter().filter(|a| *a != owner).map(|a| (a.clone(), owner.clone())).collect();
-    Ok(Owners { of, depools })
+/// The newest stake the elector holds of `whose`: its election, key and frozen stake; of two in one election, the
+/// greater key's.
+pub fn newest_stake<'a>(storage: &'a Storage, whose: &Whose, wallets: &Wallets) -> Option<(&'a storage::Past, &'a UInt256, &'a storage::Frozen)> {
+    storage
+        .past
+        .iter()
+        .flat_map(|e| e.frozen.iter().map(move |(key, frozen)| (e, key, frozen)))
+        .filter(|(_, key, _)| whose.holds(&HashBytes(*key.as_slice()), wallets))
+        .max_by_key(|(e, key, _)| (e.id, *key))
 }
 
-/// The owner an address that staked stands for, and the addresses that owner stakes from: a DePool for one of its
-/// proxies, or a DePool given itself, with its two proxies; any other address alone.
-pub fn staking_of(chain: &Graphql, cfg: &ConfigAccount, address: &StdAddr) -> Result<(StdAddr, Vec<StdAddr>)> {
-    let owner = depools(chain, cfg, std::slice::from_ref(address))?.remove(address).unwrap_or_else(|| address.clone());
-    let proxies = proxies_of(chain, cfg, &owner)?;
-    Ok(match proxies {
-        Some(proxies) if !proxies.is_empty() => (owner, proxies),
-        _ => (owner, vec![address.clone()]),
-    })
-}
-
-/// The proxies a DePool stakes through, by its getter; `None` for any other account.
-pub fn proxies_of(chain: &Graphql, cfg: &ConfigAccount, depool: &StdAddr) -> Result<Option<Vec<StdAddr>>> {
-    let Some(account) = chain.account(depool)? else { return Ok(None) };
-    let Some(f) = DEPOOL.functions.get("getDePoolInfo") else { return Ok(None) };
-    let time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
-    let now = (time / 1000) as u32;
-    let Ok((_, message)) = f.encode_external(&[]).with_time(time).with_expire_at(now + 60).build_message_without_signature(depool) else { return Ok(None) };
-    let Ok(bodies) = crate::emulate::run_getter(cfg, &account, &CellBuilder::build_from(message)?, now) else { return Ok(None) };
-    let Some(body) = bodies.first() else { return Ok(None) };
-    let Ok(values) = f.decode_output(body.as_slice()?) else { return Ok(None) };
-    let Some(AbiValue::Array(_, items)) = values.into_iter().find(|v| &*v.name == "proxies").map(|v| v.value) else { return Ok(None) };
-    Ok(Some(
-        items
-            .into_iter()
-            .filter_map(|item| match item {
-                AbiValue::Address(address) => match *address {
-                    AnyAddr::Std(proxy) => Some(proxy),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect(),
-    ))
-}
-
-/// The DePool each proxy among `addrs` serves: the addresses that answer a DePool proxy's getter.
-pub fn depools(chain: &Graphql, cfg: &ConfigAccount, addrs: &[StdAddr]) -> Result<HashMap<StdAddr, StdAddr>> {
-    let mut wanted = addrs.to_vec();
-    wanted.sort_by_key(|a| a.to_string());
-    wanted.dedup();
-    let mut depools = HashMap::new();
-    for (address, account) in chain.accounts(&wanted)? {
-        if let Some(depool) = depool_of(cfg, &address, &account) {
-            depools.insert(address, depool);
-        }
-    }
-    Ok(depools)
-}
-
-/// The DePool a proxy serves, by its getter; `None` for any other account.
-fn depool_of(cfg: &ConfigAccount, proxy: &StdAddr, account: &Cell) -> Option<StdAddr> {
-    let f = PROXY.functions.get("getProxyInfo")?;
-    let time = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_millis() as u64;
-    let now = (time / 1000) as u32;
-    let (_, message) = f.encode_external(&[]).with_time(time).with_expire_at(now + 60).build_message_without_signature(proxy).ok()?;
-    let bodies = crate::emulate::run_getter(cfg, account, &CellBuilder::build_from(message).ok()?, now).ok()?;
-    let values = f.decode_output(bodies.first()?.as_slice().ok()?).ok()?;
-    match &values.first()?.value {
-        AbiValue::Address(address) => match address.as_ref() {
-            AnyAddr::Std(depool) => Some(depool.clone()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// Whose blocks to count: an owner, followed across its keys, or one key whose owner is not known.
-#[derive(Clone, PartialEq)]
+/// Whose blocks to count: a wallet, followed across its keys, or one key whose wallet is not known.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Whose {
-    Owner(StdAddr),
+    Wallet(StdAddr),
     Key(HashBytes),
 }
 
 impl Whose {
-    /// `--validator` for one validator, in as few reads as it takes, with the addresses its owner stakes from: an
-    /// address, a proxy standing for its DePool; the start of an address, among the newest round's owners; a key or
-    /// its start, named by its own election's bids, or followed alone where no bid names it.
-    pub fn resolve(text: &str, chain: &Graphql, cfg: &ConfigAccount, rounds: &[Past]) -> Result<(Self, Vec<StdAddr>)> {
+    /// `--validator` of `complaint count`: a wallet, an account its bids passed through, or the start of one, by the
+    /// bids of the newest round's election (`Wallets::named`); a key or its start, named by its own election's bids,
+    /// or followed alone where none names it.
+    pub fn resolve(text: &str, chain: &Graphql, cfg: &ConfigAccount, rounds: &[Past]) -> Result<Self> {
         let text = text.trim();
+        let bids_of = |round: &Past| Wallets::read(chain, cfg, &[bid_window(std::slice::from_ref(round))]);
         if text.contains(':') {
-            let address = match text.parse::<StdAddr>() {
-                Ok(address) => address,
-                Err(_) => {
-                    let newest = owners(chain, cfg, std::slice::from_ref(rounds.last().expect("rounds() gives one at least")))?;
-                    address_start(text, newest.of.values().chain(newest.depools.keys()))?
-                }
-            };
-            let (owner, staking) = staking_of(chain, cfg, &address)?;
-            return Ok((Whose::Owner(owner), staking));
+            return Ok(Whose::Wallet(bids_of(rounds.last().expect("rounds() gives one at least"))?.named(text)?));
         }
         let (key, round) = key_in(text, rounds)?;
-        match owners(chain, cfg, std::slice::from_ref(&rounds[round]))?.of.get(&key) {
-            Some(owner) => {
-                let (owner, staking) = staking_of(chain, cfg, owner)?;
-                Ok((Whose::Owner(owner), staking))
-            }
-            None => Ok((Whose::Key(key), vec![])),
-        }
+        Ok(Whose::of(&key, &bids_of(&rounds[round])?))
     }
 
-    /// The owner `owners` names for `key`, else the key itself.
-    pub fn of(key: &HashBytes, owners: &Owners) -> Self {
-        owners.of.get(key).map_or(Whose::Key(*key), |owner| Whose::Owner(owner.clone()))
+    /// The wallet `wallets` names for `key`, else the key itself.
+    pub fn of(key: &HashBytes, wallets: &Wallets) -> Self {
+        wallets.of(key).map_or(Whose::Key(*key), |wallet| Whose::Wallet(wallet.clone()))
     }
 
-    /// How the table names it: an address's workchain and first 8 hex digits, or a key's first 8.
+    /// How the table names it: a wallet's workchain and first 8 hex digits, or a key's first 8.
     pub fn short(&self) -> String {
         match self {
-            Whose::Owner(address) => format!("{}:{}", address.workchain, &address.address.to_string()[..8]),
+            Whose::Wallet(wallet) => format!("{}:{}", wallet.workchain, &wallet.address.to_string()[..8]),
             Whose::Key(key) => format!("key {}", &key.to_string()[..8]),
         }
     }
 
     /// Whether `key` is one of the keys counted.
-    pub fn holds(&self, key: &HashBytes, owners: &Owners) -> bool {
+    pub fn holds(&self, key: &HashBytes, wallets: &Wallets) -> bool {
         match self {
-            Whose::Owner(owner) => owners.of.get(key) == Some(owner),
+            Whose::Wallet(wallet) => wallets.of(key) == Some(wallet),
             Whose::Key(wanted) => key == wanted,
         }
     }
@@ -277,21 +227,6 @@ fn key_in(text: &str, rounds: &[Past]) -> Result<(HashBytes, usize)> {
     }
 }
 
-/// The one of `addresses` that starts with `text`: 8 hex digits or more after the workchain.
-fn address_start<'a>(text: &str, addresses: impl Iterator<Item = &'a StdAddr>) -> Result<StdAddr> {
-    let hex = text.split_once(':').map_or("", |(_, hex)| hex);
-    ensure!(hex.len() >= 8 && hex.chars().all(|c| c.is_ascii_hexdigit()), "{text} is not an address, nor its start with 8 hex digits or more");
-    let wanted = text.to_ascii_lowercase();
-    let mut found: Vec<StdAddr> = addresses.filter(|a| a.to_string().starts_with(&wanted)).cloned().collect();
-    found.sort_by_key(|a| a.to_string());
-    found.dedup();
-    match found.as_slice() {
-        [one] => Ok(one.clone()),
-        [] => bail!("no validator of the newest round stakes from an address starting with {text}: give the whole address"),
-        _ => bail!("{} addresses of the newest round start with {text}: give more of it", found.len()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,6 +243,19 @@ mod tests {
             }}
         }))
         .unwrap()
+    }
+
+    fn address(workchain: i8, c: char) -> StdAddr {
+        format!("{workchain}:{}", c.to_string().repeat(64)).parse().unwrap()
+    }
+
+    /// Wallets from bids: each a key, and its chain from the sender back to the wallet.
+    fn wallets(bids: &[(u8, &[StdAddr])]) -> Wallets {
+        let mut wallets = Wallets::default();
+        for (key, chain) in bids {
+            wallets.add(Bid { key: HashBytes([*key; 32]), chain: chain.to_vec(), started: true });
+        }
+        wallets
     }
 
     #[test]
@@ -339,7 +287,13 @@ mod tests {
     }
 
     #[test]
-    fn the_validator_is_found_by_its_key_or_the_start_of_its_address() {
+    fn windows_that_overlap_are_read_as_one() {
+        let w = |from, to, min_stake| Window { from, to, min_stake };
+        assert_eq!(merged(vec![w(50, 90, 7), w(10, 60, 5), w(100, 120, 5)]), vec![w(10, 90, 5), w(100, 120, 5)]);
+    }
+
+    #[test]
+    fn the_validator_is_found_by_its_wallet_an_account_its_bids_passed_or_its_key() {
         let rounds = installed(vec![block(5, 1001, 1000, &[1, 2]), block(20, 2003, 2000, &[3, 4])], 1200, 3000).unwrap();
         // a key or its start, with the newest round that holds it
         assert_eq!(key_in("01010101", &rounds).unwrap(), (HashBytes([1; 32]), 0));
@@ -350,20 +304,43 @@ mod tests {
         ] {
             assert_eq!(key_in(text, &rounds).err().unwrap().to_string(), refused);
         }
-        // the start of an address, as the table shows it
-        let (wallet, depool): (StdAddr, StdAddr) = (format!("-1:{}", "a".repeat(64)).parse().unwrap(), format!("0:{}", "c".repeat(64)).parse().unwrap());
-        let known = [wallet.clone(), depool.clone()];
-        assert!(address_start("-1:aaaaaaaa", known.iter()).unwrap() == wallet);
-        assert_eq!(address_start("-1:aaaa", known.iter()).err().unwrap().to_string(), "-1:aaaa is not an address, nor its start with 8 hex digits or more");
-        assert_eq!(
-            address_start("0:dddddddd", known.iter()).err().unwrap().to_string(),
-            "no validator of the newest round stakes from an address starting with 0:dddddddd: give the whole address"
-        );
-        // an owner holds its keys of every round; a key no bid names is followed alone
-        let owners = Owners { of: HashMap::from([(HashBytes([1; 32]), wallet.clone()), (HashBytes([3; 32]), wallet.clone())]), depools: HashMap::new() };
-        assert!(Whose::Owner(wallet.clone()).holds(&HashBytes([3; 32]), &owners) && !Whose::Owner(wallet.clone()).holds(&HashBytes([2; 32]), &owners));
-        assert!(Whose::Key(HashBytes([4; 32])).holds(&HashBytes([4; 32]), &owners));
-        assert_eq!(Whose::Owner(wallet).short(), "-1:aaaaaaaa");
+        // a wallet staking itself; a DePool's proxy, the DePool and its wallet in the basechain
+        let (own, proxy, depool, wallet) = (address(-1, 'a'), address(-1, 'b'), address(0, 'c'), address(0, 'e'));
+        let known = wallets(&[(1, std::slice::from_ref(&own)), (3, &[proxy.clone(), depool.clone(), wallet.clone()])]);
+        assert_eq!(known.named("-1:aaaaaaaa").unwrap(), own);
+        assert_eq!(known.named(&depool.to_string()).unwrap(), wallet);
+        assert_eq!(known.named("-1:bbbbbbbb").unwrap(), wallet);
+        assert_eq!(known.named("0:eeeeeeee").unwrap(), wallet);
+        // a whole address no bid passed through is taken as a wallet
+        assert_eq!(known.named(&address(0, 'f').to_string()).unwrap(), address(0, 'f'));
+        assert_eq!(known.named("-1:aaaa").err().unwrap().to_string(), "-1:aaaa is not an address, nor its start with 8 hex digits or more");
+        assert_eq!(known.named("0:dddddddd").err().unwrap().to_string(), "no bid read came through an address starting with 0:dddddddd: give the whole address");
+        // a wallet holds its keys of every round; a key no bid names is followed alone
+        assert!(Whose::Wallet(wallet.clone()).holds(&HashBytes([3; 32]), &known) && !Whose::Wallet(wallet.clone()).holds(&HashBytes([1; 32]), &known));
+        assert_eq!(Whose::of(&HashBytes([4; 32]), &known), Whose::Key(HashBytes([4; 32])));
+        assert!(Whose::Key(HashBytes([4; 32])).holds(&HashBytes([4; 32]), &known));
+        assert_eq!(Whose::Wallet(wallet).short(), "0:eeeeeeee");
         assert_eq!(Whose::Key(HashBytes([4; 32])).short(), "key 04040404");
+    }
+
+    #[test]
+    fn a_wallet_is_fined_on_its_newest_stake_and_a_key_on_its_own() {
+        let stake = |key: u8| (UInt256::from([key; 32]), storage::Frozen { addr: UInt256::from([key; 32]), stake: key as u128 });
+        let election = |id: u32, keys: &[u8]| storage::Past {
+            id,
+            unfreeze_at: 0,
+            frozen: keys.iter().map(|k| stake(*k)).collect(),
+            total_stake: 0,
+            bonuses: 0,
+            complaints: vec![],
+        };
+        let storage = Storage { elect: None, credits: HashMap::new(), past: vec![election(1000, &[1, 2]), election(2000, &[3, 4])], grams: 0, active_id: 2000 };
+        // the wallet bid for 1 through pool A and for 3 through pool B; 4 is another validator's
+        let (pool_a, pool_b, wallet) = (address(-1, 'a'), address(-1, 'b'), address(-1, 'e'));
+        let known = wallets(&[(1, &[pool_a, wallet.clone()]), (3, &[pool_b, wallet.clone()]), (4, &[address(-1, 'f')])]);
+        let fined = |whose: &Whose| newest_stake(&storage, whose, &known).map(|(e, key, _)| (e.id, key.clone()));
+        assert_eq!(fined(&Whose::Wallet(wallet)), Some((2000, UInt256::from([3; 32]))));
+        assert_eq!(fined(&Whose::Key(HashBytes([1; 32]))), Some((1000, UInt256::from([1; 32]))));
+        assert_eq!(fined(&Whose::Wallet(address(0, 'c'))), None);
     }
 }

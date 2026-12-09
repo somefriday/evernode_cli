@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use tycho_types::models::StdAddr;
 use tycho_types::prelude::HashBytes;
 
+use super::history::Wallets;
 use super::{View, Votes, percent, short, simulate, summary};
 use crate::campaign::{self, VOTE_VALUE, hold_lock};
 use crate::elector::sandbox::{Input, Sandbox};
@@ -91,7 +92,7 @@ pub fn vote(net: &Net, v: Voting) -> Result<()> {
     let view = View::read(net)?;
     let chain = net.chain()?;
     let (election, c) = view.find(&v.hash)?;
-    summary(&view, chain, election, c).iter().for_each(|line| println!("{line}"));
+    summary(&view, &Wallets::held(chain, &view.cfg, &view.storage)?, election, c).iter().for_each(|line| println!("{line}"));
     ensure!(!c.accepted(), "it was accepted already: the fine was taken; nothing sent");
     ensure!(simulate::saves_votes(&view)? != Some(false), "the elector does not save votes, so no complaint can pass on it; nothing sent");
     let keys = campaign::held_keys(net, &view.current, &mut HashMap::new());

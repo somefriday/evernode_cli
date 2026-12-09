@@ -151,22 +151,6 @@ impl Graphql {
         }
     }
 
-    /// The account cells of `addrs` the endpoint holds, 50 to a query; an address it lacks is left out.
-    pub fn accounts(&self, addrs: &[StdAddr]) -> Result<Vec<(StdAddr, Cell)>> {
-        let mut found = Vec::new();
-        for chunk in addrs.chunks(PAGE) {
-            let ids: Vec<String> = chunk.iter().map(|a| format!("\"{a}\"")).collect();
-            let query = format!("{{ accounts(filter: {{id: {{in: [{}]}}}}, limit: {PAGE}) {{ id boc }} }}", ids.join(", "));
-            let data = self.query(&query, serde_json::json!({}))?;
-            for account in data.pointer("/accounts").and_then(|a| a.as_array()).context("GraphQL: no accounts")? {
-                if let (Some(id), Some(boc)) = (account["id"].as_str(), account["boc"].as_str()) {
-                    found.push((id.parse()?, Boc::decode_base64(boc)?));
-                }
-            }
-        }
-        Ok(found)
-    }
-
     /// The account cell once it includes the transaction at `lt`: a transaction can reach the endpoint
     /// a moment before the account state it produced.
     pub fn account_after(&self, addr: &StdAddr, lt: u64) -> Result<Cell> {
@@ -327,6 +311,52 @@ fn number<T: TryFrom<u64>>(value: &serde_json::Value, what: &str) -> Result<T> {
     T::try_from(n).map_err(|_| anyhow::anyhow!("GraphQL: {what} out of range"))
 }
 
+/// A bid the elector kept: the key it names, and the accounts that passed it on, its sender first.
+#[derive(Debug, PartialEq)]
+pub struct Bid {
+    pub key: HashBytes,
+    /// its sender first, back to the account whose transaction an external message started, three at most
+    pub chain: Vec<StdAddr>,
+    /// whether the last of the chain is that account; not when the chain goes on past three
+    pub started: bool,
+}
+
+impl Bid {
+    /// The wallet behind it: the account whose own external message set it off; past three accounts, its sender.
+    pub fn wallet(&self) -> &StdAddr {
+        if self.started { self.chain.last() } else { self.chain.first() }.expect("a bid has a sender")
+    }
+}
+
+/// What a bid is read with: the elector's transaction on it, and the chain behind it, three accounts deep.
+const BID: &str = "id src body created_lt dst_transaction { aborted out_messages { body } } src_transaction { in_message { msg_type src \
+    src_transaction { in_message { msg_type src src_transaction { in_message { msg_type } } } } } }";
+
+/// The bid `message` is, if the elector kept it; `None` for any other message. A chain the endpoint cannot follow
+/// is an error: another endpoint would name it otherwise.
+fn kept_bid(message: &serde_json::Value) -> Result<Option<Bid>> {
+    let (Some(src), Some(body)) = (message["src"].as_str(), message["body"].as_str()) else { return Ok(None) };
+    let Some(key) = bid_key(&Boc::decode_base64(body)?)? else { return Ok(None) };
+    if !kept(&message["dst_transaction"])? {
+        return Ok(None);
+    }
+    let mut chain: Vec<StdAddr> = vec![src.parse()?];
+    let mut at = message;
+    let started = loop {
+        let started_by = &at["src_transaction"]["in_message"];
+        ensure!(started_by.is_object(), "GraphQL: the endpoint cannot follow the bid {} back to its wallet", message["id"]);
+        if started_by["msg_type"].as_u64() != Some(0) {
+            break true;
+        }
+        if chain.len() == 3 {
+            break false;
+        }
+        chain.push(started_by["src"].as_str().context("GraphQL: an internal message without src")?.parse()?);
+        at = started_by;
+    };
+    Ok(Some(Bid { key, chain, started }))
+}
+
 /// The validator key a bid names (`process_new_stake`: op 0x4e73744b, a query id, the key); `None` for any other
 /// message.
 pub(crate) fn bid_key(body: &Cell) -> Result<Option<HashBytes>> {
@@ -430,23 +460,18 @@ impl Graphql {
         }
     }
 
-    /// The bids the elector kept from `from` to `to` with `min_value` or more, from `senders` only where given:
-    /// who sent each, by the validator key it names (`process_new_stake`, op 0x4e73744b). A page of 50 messages per
-    /// query.
-    pub fn bids(&self, elector: &StdAddr, min_value: u128, from: u32, to: u32, senders: Option<&[StdAddr]>) -> Result<Vec<(HashBytes, StdAddr)>> {
+    /// The bids the elector kept from `from` to `to` with `min_value` or more, oldest first, each with the chain
+    /// behind it. A page of 50 messages per query.
+    pub fn bids(&self, elector: &StdAddr, min_value: u128, from: u32, to: u32) -> Result<Vec<Bid>> {
         let mut bids = Vec::new();
         // messages from different accounts can share a logical time: each page starts at the last one's, and the
         // messages read already are known by their ids
         let mut seen = std::collections::HashSet::new();
         let mut after = String::from("0");
-        let from_senders = senders.map_or(String::new(), |senders| {
-            format!(", src: {{in: [{}]}}", senders.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(", "))
-        });
         loop {
             let query = format!(
                 "{{ messages(filter: {{dst: {{eq: \"{elector}\"}}, value: {{ge: \"{min_value}\"}}, created_at: {{ge: {from}, le: {to}}}, \
-                 created_lt: {{ge: \"{after}\"}}{from_senders}}}, orderBy: [{{path: \"created_lt\"}}], limit: {PAGE}) \
-                 {{ id src body created_lt dst_transaction {{ aborted out_messages {{ body }} }} }} }}"
+                 created_lt: {{ge: \"{after}\"}}}}, orderBy: [{{path: \"created_lt\"}}], limit: {PAGE}) {{ {BID} }} }}"
             );
             let data = self.query(&query, serde_json::json!({}))?;
             let page = data.pointer("/messages").and_then(|m| m.as_array()).context("GraphQL: no messages")?;
@@ -457,12 +482,7 @@ impl Graphql {
                 }
                 new += 1;
                 after = message["created_lt"].as_str().context("GraphQL: a message without created_lt")?.to_string();
-                let (Some(src), Some(body)) = (message["src"].as_str(), message["body"].as_str()) else { continue };
-                if let Some(key) = bid_key(&Boc::decode_base64(body)?)?
-                    && kept(&message["dst_transaction"])?
-                {
-                    bids.push((key, src.parse()?));
-                }
+                bids.extend(kept_bid(message)?);
             }
             if page.len() < PAGE {
                 return Ok(bids);
@@ -745,15 +765,45 @@ mod tests {
         let body = Boc::encode_base64(body.build().unwrap());
         let (owner, copier) = (format!("-1:{}", "a".repeat(64)), format!("-1:{}", "b".repeat(64)));
         let bid = |id: &str, src: &str, lt: &str, answer: serde_json::Value| {
-            serde_json::json!({"id": id, "src": src, "body": body, "created_lt": lt, "dst_transaction": answer})
+            let signed = serde_json::json!({"in_message": {"msg_type": 1}});
+            serde_json::json!({"id": id, "src": src, "body": body, "created_lt": lt, "dst_transaction": answer, "src_transaction": signed})
         };
         // the validator's bid, then a copy of it from another address, which the elector sends back
         let page = serde_json::json!({"data": {"messages": [bid("1", &owner, "0x10", on_bid(false, &[])), bid("2", &copier, "0x11", on_bid(false, &[0xee6f_454c]))]}});
         let (url, answered) = endpoint(vec![(200, "", page.to_string())]);
         let elector: StdAddr = format!("-1:{}", "3".repeat(64)).parse().unwrap();
-        let bids = Graphql::new(&url).unwrap().bids(&elector, 1, 0, 2, None).unwrap();
-        assert_eq!(bids, vec![(key, owner.parse().unwrap())]);
+        let bids = Graphql::new(&url).unwrap().bids(&elector, 1, 0, 2).unwrap();
+        assert_eq!(bids, vec![Bid { key, chain: vec![owner.parse().unwrap()], started: true }]);
         assert_eq!(answered.join().unwrap(), 1);
+    }
+
+    #[test]
+    fn a_bid_is_followed_back_to_the_wallet_that_set_it_off() {
+        let mut body = CellBuilder::new();
+        body.store_u32(0x4e73_744b).unwrap();
+        body.store_u64(1).unwrap();
+        body.store_u256(&HashBytes([9; 32])).unwrap();
+        let body = Boc::encode_base64(body.build().unwrap());
+        let address = |c: char| format!("-1:{}", c.to_string().repeat(64));
+        // the chain behind a bid: each sender, back to a message of `last_type`
+        let bid = |senders: &[char], last_type: u64| {
+            let mut started_by = serde_json::json!({"msg_type": last_type});
+            for sender in senders[1..].iter().rev() {
+                started_by = serde_json::json!({"msg_type": 0, "src": address(*sender), "src_transaction": {"in_message": started_by}});
+            }
+            serde_json::json!({"id": "1", "src": address(senders[0]), "body": body, "dst_transaction": on_bid(false, &[]), "src_transaction": {"in_message": started_by}})
+        };
+        let named = |senders: &[char], last_type: u64| kept_bid(&bid(senders, last_type)).unwrap().map(|b| (b.wallet().clone(), b.chain.len(), b.started));
+        // a wallet staking itself; a pool and its wallet; a DePool's proxy, the DePool and its wallet
+        assert_eq!(named(&['a'], 1), Some((address('a').parse().unwrap(), 1, true)));
+        assert_eq!(named(&['b', 'a'], 1), Some((address('a').parse().unwrap(), 2, true)));
+        assert_eq!(named(&['c', 'd', 'a'], 1), Some((address('a').parse().unwrap(), 3, true)));
+        // past three accounts, the sender names it
+        assert_eq!(named(&['c', 'd', 'a'], 0), Some((address('c').parse().unwrap(), 3, false)));
+        // a link the endpoint lacks stops the reading
+        let mut gap = bid(&['b', 'a'], 1);
+        gap["src_transaction"]["in_message"]["src_transaction"] = serde_json::Value::Null;
+        assert!(kept_bid(&gap).is_err());
     }
 
     #[test]

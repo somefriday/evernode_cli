@@ -190,19 +190,19 @@ pub fn evidence(chain: &Graphql, t: &Tally, version: u32, from: u32, to: u32, pi
     Ok(Versions { from, to, first, last, version, rounds: t.rounds, behind: t.behind, silent: t.silent, highest: t.seen.highest.unwrap_or(0) })
 }
 
-/// Every validator of the parts, by owner, with its tally: the most rounds behind first, then the most without
+/// Every validator of the parts, by wallet, with its tally: the most rounds behind first, then the most without
 /// blocks.
 pub fn rows(parts: &[Part], whose: impl Fn(&HashBytes) -> Whose, version: u32) -> Vec<(Whose, Tally)> {
-    let mut owners: Vec<Whose> = Vec::new();
+    let mut named: Vec<Whose> = Vec::new();
     for part in parts {
         for v in &part.round.set.list {
             let who = whose(&v.public_key);
-            if !owners.contains(&who) {
-                owners.push(who);
+            if !named.contains(&who) {
+                named.push(who);
             }
         }
     }
-    let mut rows: Vec<(Whose, Tally)> = owners
+    let mut rows: Vec<(Whose, Tally)> = named
         .into_iter()
         .map(|who| {
             let (t, _) = tally(parts, |key| whose(key) == who, version);

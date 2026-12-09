@@ -33,6 +33,7 @@ use crate::node::Net;
 use crate::progress;
 use crate::timeline::{span, utc};
 use count::{Count, Evidence, Interval, Round, When};
+use history::{Wallets, Whose};
 use rule::Estimate;
 use simulate::{Outcome, Plan};
 
@@ -305,8 +306,8 @@ fn list(view: &View, chain: &Graphql, warning: Option<String>) -> Result<Vec<Str
     if let Some(warning) = warning {
         lines.push(format!("WARNING: {warning}."));
     }
-    let stakers: Vec<StdAddr> = past.iter().flat_map(|e| e.complaints.iter().filter_map(|c| e.frozen.get(&c.accused).map(staker))).collect();
-    let depools = if stakers.is_empty() { Default::default() } else { history::depools(chain, &view.cfg, &stakers)? };
+    let complained = past.iter().any(|e| !e.complaints.is_empty());
+    let wallets = if complained { Wallets::held(chain, &view.cfg, &view.storage)? } else { Wallets::default() };
     for election in past {
         let count = match election.complaints.len() {
             0 => "no complaints".to_string(),
@@ -317,10 +318,7 @@ fn list(view: &View, chain: &Graphql, warning: Option<String>) -> Result<Vec<Str
         lines.push(format!("Election {}{}: {}, {count}.", election.id, active(view, election), payout(view, election)));
         for c in &election.complaints {
             let fine = election.frozen.get(&c.accused).map_or("its stake is gone".to_string(), |f| format!("fine {} tokens", tokens(c.fine_on(f.stake))));
-            let against = election.frozen.get(&c.accused).map_or_else(
-                || format!("key {}", &c.accused.to_hex_string()[..8]),
-                |f| history::Whose::Owner(depools.get(&staker(f)).cloned().unwrap_or_else(|| staker(f))).short(),
-            );
+            let against = Whose::of(&as_key(&c.accused), &wallets).short();
             lines.push(format!("  {}  against {against}  {fine}  {}", short(&c.hash), Votes::of(c, &view.current).brief()));
         }
     }
@@ -339,68 +337,67 @@ impl Votes {
 
 fn show(view: &View, chain: &Graphql, hash: &str, yes: bool, warning: Option<String>) -> Result<Vec<String>> {
     let (election, c) = view.find(hash)?;
+    let wallets = Wallets::held(chain, &view.cfg, &view.storage)?;
     // the recount's first reads, then the question with how many more it takes, then the progress line
-    let recounting = prepare_recount(view, chain, election, c).transpose().map(|r| r.map_err(|e| format!("{e:#}")));
+    let recounting = prepare_recount(view, chain, election, c, &wallets).transpose().map(|r| r.map_err(|e| format!("{e:#}")));
     if let Some(Ok(r)) = &recounting {
         ask_reads(r.rounds.len(), r.range, r.reads, yes)?;
     }
     let shown = match &recounting {
-        Some(Ok(r)) => Some(progress::start(r.reads, "the interval's ends")),
+        Some(Ok(r)) => Some(progress::start(r.reads, "the bids")),
         _ => None,
     };
-    let lines = describe(view, chain, election, c, warning, recounting.as_ref().map(|r| r.as_ref().map_err(String::as_str)));
+    let lines = describe(view, chain, election, c, &wallets, warning, recounting.as_ref().map(|r| r.as_ref().map_err(String::as_str)));
     drop(shown);
     Ok(lines)
 }
 
-/// What a recount reads first: the rounds of the evidence's interval, and the keys of the accused's owner in them,
-/// named by the stake the elector froze; and how many reads the recount then takes.
+/// What a recount reads first: the rounds of the evidence's interval and where their bids are, and the wallet behind
+/// the accused key; and how many reads the recount then takes.
 struct Recounting {
     rounds: Vec<Round>,
-    owners: history::Owners,
-    owner: StdAddr,
+    window: history::Window,
+    whose: Whose,
     range: (u32, u32),
     reads: usize,
 }
 
 /// The recount's first reads; `None` where there is nothing to recount: evidence in another layout, or a stake the
 /// elector no longer holds.
-fn prepare_recount(view: &View, chain: &Graphql, election: &Past, c: &Complaint) -> Result<Option<Recounting>> {
-    let Some(frozen) = election.frozen.get(&c.accused) else { return Ok(None) };
+fn prepare_recount(view: &View, chain: &Graphql, election: &Past, c: &Complaint, held: &Wallets) -> Result<Option<Recounting>> {
+    if !election.frozen.contains_key(&c.accused) {
+        return Ok(None);
+    }
     let (range, blocks) = match (Evidence::read(&c.description), version::Versions::read(&c.description)) {
         (Some(e), _) => ((e.from, e.to), true),
         (None, Some(v)) => ((v.from, v.to), false),
         (None, None) => return Ok(None),
     };
     let pasts = history::rounds(chain, view.cfg.election_timing()?.elected_for, range.0, range.1)?;
-    let (owner, staking) = history::staking_of(chain, &view.cfg, &staker(frozen))?;
-    let owners = history::owners_of(chain, &view.cfg, &pasts, &owner, &staking)?;
+    let window = history::bid_window(&pasts);
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
-    let accused = HashBytes(*c.accused.as_slice());
-    let whose = history::Whose::Owner(owner.clone());
-    let reads = if blocks { count::range_reads(&rounds, |key| *key == accused || whose.holds(key, &owners), range, true) } else { version::reads(&rounds, range) + 1 };
-    Ok(Some(Recounting { rounds, owners, owner, range, reads }))
+    // which parts hold the validator's keys is known once the bids are read: one query a part at most
+    let counting = if blocks { 1 + count::parts_of(&rounds, range).count() } else { version::reads(&rounds, range) + 1 };
+    let reads = bid_reads(chain, &view.cfg, &[window])? + counting;
+    Ok(Some(Recounting { rounds, window, whose: Whose::of(&as_key(&c.accused), held), range, reads }))
 }
 
 /// A complaint in full, with its evidence recounted: the lines, and the recount, or why there is none.
-fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warning: Option<String>, recounting: Option<Result<&Recounting, &str>>) -> Vec<String> {
+fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, held: &Wallets, warning: Option<String>, recounting: Option<Result<&Recounting, &str>>) -> Vec<String> {
     let mut lines = vec![format!("Complaint {}", c.hash.to_hex_string())];
     let mut row = |label: &str, text: String| lines.push(format!("  {label:<12} {text}"));
     let claimed = Evidence::read(&c.description);
     let versions = version::Versions::read(&c.description);
     row("reason", reason_of(c).into());
-    // the stakers of every complaint's accused, a DePool's proxy shown as the DePool
-    let stakers: Vec<StdAddr> = view.storage.past.iter().flat_map(|e| e.complaints.iter().filter_map(|o| e.frozen.get(&o.accused).map(staker))).collect();
-    let depools = history::depools(chain, &view.cfg, &stakers).unwrap_or_default();
-    let owner_of = |e: &Past, o: &Complaint| e.frozen.get(&o.accused).map(|f| depools.get(&staker(f)).cloned().unwrap_or_else(|| staker(f)));
+    let whose_of = |o: &Complaint| Whose::of(&as_key(&o.accused), held);
     let Some(frozen) = election.frozen.get(&c.accused) else {
         row("validator", format!("key {}", c.accused.to_hex_string()));
         row("election", format!("{}{}, {}", election.id, active(view, election), payout(view, election)));
         row("stake", "the elector holds no stake of this validator in this election any more".into());
         return lines;
     };
-    let owner = owner_of(election, c).expect("its stake is frozen");
-    row("validator", format!("{owner}, key {}", c.accused.to_hex_string()));
+    let whose = whose_of(c);
+    row("validator", accused_name(&c.accused, held));
     row("election", format!("{}{}, {}", election.id, active(view, election), payout(view, election)));
     row("stake", format!("{} tokens frozen, paid back to {}", tokens(frozen.stake), staker(frozen)));
     let fine = c.fine_on(frozen.stake);
@@ -470,7 +467,7 @@ fn describe(view: &View, chain: &Graphql, election: &Past, c: &Complaint, warnin
         .past
         .iter()
         .flat_map(|e| e.complaints.iter().map(move |o| (e, o)))
-        .filter(|(e, o)| o.hash != c.hash && owner_of(e, o).as_ref() == Some(&owner))
+        .filter(|(_, o)| o.hash != c.hash && whose_of(o) == whose)
         .map(|(_, o)| short(&o.hash))
         .collect();
     if !others.is_empty() {
@@ -492,14 +489,12 @@ fn reason_of(c: &Complaint) -> &'static str {
 
 /// A complaint in short, as a voter sees it before the question: what it claims and against whom, the fine,
 /// and its votes. The evidence is checked with `complaint show`.
-fn summary(view: &View, chain: &Graphql, election: &Past, c: &Complaint) -> Vec<String> {
+fn summary(view: &View, held: &Wallets, election: &Past, c: &Complaint) -> Vec<String> {
     let reason = reason_of(c);
     let mut lines = Vec::new();
     match election.frozen.get(&c.accused) {
         Some(frozen) => {
-            let staker = staker(frozen);
-            let owner = history::depools(chain, &view.cfg, std::slice::from_ref(&staker)).ok().and_then(|d| d.get(&staker).cloned()).unwrap_or(staker);
-            lines.push(format!("Complaint {}: {reason}, against {owner}, key {}.", c.hash.to_hex_string(), c.accused.to_hex_string()));
+            lines.push(format!("Complaint {}: {reason}, against {}.", c.hash.to_hex_string(), accused_name(&c.accused, held)));
             if let Some(claimed) = Evidence::read(&c.description) {
                 lines.push(format!("Its evidence: the blocks {}.", claimed.interval()));
             } else if let Some(claimed) = version::Versions::read(&c.description) {
@@ -519,30 +514,30 @@ fn staker(frozen: &storage::Frozen) -> StdAddr {
     StdAddr::new(-1, HashBytes(*frozen.addr.as_slice()))
 }
 
-/// The evidence counted again over its own interval, as `complaint count` counts it: the keys of the accused's
-/// owner, named by the stake the elector froze, followed across the rounds; and what the owner's pool earned.
+/// The evidence counted again over its own interval, as `complaint count` counts it: the keys of the wallet behind the
+/// accused key, followed across the rounds, and the accused's own; and what its pool earned.
 fn recount(view: &View, chain: &Graphql, c: &Complaint, claimed: &Evidence, r: &Recounting) -> Result<(Count, u128)> {
-    let whose = history::Whose::Owner(r.owner.clone());
-    let accused = HashBytes(*c.accused.as_slice());
+    let wallets = Wallets::read(chain, &view.cfg, &[r.window])?;
+    let accused = as_key(&c.accused);
     let (_, count, earned) = count::count_range(
         chain,
         &r.rounds,
         &view.cfg.catchain()?,
         &view.cfg.elector_address()?,
-        |key| *key == accused || whose.holds(key, &r.owners),
+        |key| *key == accused || r.whose.holds(key, &wallets),
         (claimed.from, claimed.to),
         Some((&claimed.first, &claimed.last)),
     )?;
     Ok((count, earned))
 }
 
-/// The outdated-node evidence counted again over its own interval, as `file` counted it: the keys of the
-/// accused's owner and the accused's own; and what the owner's pool earned.
+/// The outdated-node evidence counted again over its own interval, as `file` counted it: the keys of the wallet
+/// behind the accused key and the accused's own; and what its pool earned.
 fn recount_versions(view: &View, chain: &Graphql, c: &Complaint, claimed: &version::Versions, r: &Recounting) -> Result<(version::Versions, u128)> {
-    let whose = history::Whose::Owner(r.owner.clone());
-    let accused = HashBytes(*c.accused.as_slice());
+    let wallets = Wallets::read(chain, &view.cfg, &[r.window])?;
+    let accused = as_key(&c.accused);
     let parts = version::parts(chain, &r.rounds, &view.cfg.elector_address()?, claimed.version, claimed.from, claimed.to)?;
-    let (t, _) = version::tally(&parts, |key| *key == accused || whose.holds(key, &r.owners), claimed.version);
+    let (t, _) = version::tally(&parts, |key| *key == accused || r.whose.holds(key, &wallets), claimed.version);
     let found = version::evidence(chain, &t, claimed.version, claimed.from, claimed.to, Some((&claimed.first, &claimed.last)))?;
     Ok((found, t.reward))
 }
@@ -553,25 +548,26 @@ fn count_blocks(net: &Net, validator: Option<&str>, from: &str, to: &str, reason
     let version = reason_version(reason, version)?;
     let chain = net.chain()?;
     let interval = Interval::of(chain, from, to)?;
-    let cfg = net.config()?;
-    let elected_for = cfg.election_timing()?.elected_for;
-    let pasts = history::rounds(chain, elected_for, interval.from, interval.to)?;
+    // the elector's book too: which key a complaint would fine
+    let view = View::read(net)?;
+    let pasts = history::rounds(chain, view.cfg.election_timing()?.elected_for, interval.from, interval.to)?;
     if let Some(version) = version {
-        return count_versions(chain, &cfg, &interval, pasts, validator, version, yes);
+        return count_versions(chain, &view, &interval, pasts, validator, version, yes);
     }
     let Some(validator) = validator else {
-        return count_table(chain, &cfg, &interval, pasts, yes);
+        return count_table(chain, &view, &interval, pasts, yes);
     };
-    let (whose, staking) = history::Whose::resolve(validator, chain, &cfg, &pasts)?;
-    let owners = followed(chain, &cfg, &pasts, &whose, &staking)?;
+    let whose = Whose::resolve(validator, chain, &view.cfg, &pasts)?;
+    let windows = named_windows(&view, &pasts)?;
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
-    let elector = cfg.elector_address()?;
     let range = (interval.from, interval.to);
-    let counted = |key: &HashBytes| whose.holds(key, &owners);
-    let reads = count::range_reads(&rounds, counted, range, false);
+    // which parts hold its keys is known once the bids are read: one query a part at most
+    let reads = bid_reads(chain, &view.cfg, &windows)? + 2 + count::parts_of(&rounds, range).count();
     ask_reads(rounds.len(), range, reads, yes)?;
-    let shown = progress::start(reads, "the interval's ends");
-    let (parts, total, earned) = count::count_range(chain, &rounds, &cfg.catchain()?, &elector, counted, range, None)?;
+    let shown = progress::start(reads, "the bids");
+    let wallets = Wallets::read(chain, &view.cfg, &windows)?;
+    let counted = |key: &HashBytes| whose.holds(key, &wallets);
+    let (parts, total, earned) = count::count_range(chain, &rounds, &view.cfg.catchain()?, &view.cfg.elector_address()?, counted, range, None)?;
     drop(shown);
     interval.check(&total.evidence)?;
     let held: Vec<_> = parts.iter().filter(|p| !p.counts.is_empty()).collect();
@@ -588,6 +584,7 @@ fn count_blocks(net: &Net, validator: Option<&str>, from: &str, to: &str, reason
             lines.push(format!("Validator {name}: in the set in {} of {} rounds.", held.len(), parts.len()));
         }
     }
+    lines.push(fined(&view, &whose, &wallets));
     lines.push(format!("Its blocks {}:", total.evidence.interval()));
     if parts.len() > 1 {
         for part in &parts {
@@ -616,14 +613,6 @@ fn count_blocks(net: &Net, validator: Option<&str>, from: &str, to: &str, reason
     Ok(lines)
 }
 
-/// The keys of the validator followed: those its staking addresses bid for, or none where only a key is followed.
-fn followed(chain: &Graphql, cfg: &ConfigAccount, pasts: &[history::Past], whose: &history::Whose, staking: &[StdAddr]) -> Result<history::Owners> {
-    match whose {
-        history::Whose::Owner(owner) => history::owners_of(chain, cfg, pasts, owner, staking),
-        history::Whose::Key(_) => Ok(history::Owners::default()),
-    }
-}
-
 /// `--version` with its reason, and not without it.
 fn reason_version(reason: Reason, version: Option<u32>) -> Result<Option<u32>> {
     match reason {
@@ -636,33 +625,55 @@ fn reason_version(reason: Reason, version: Option<u32>) -> Result<Option<u32>> {
 }
 
 /// How the output names whose blocks it counts.
-fn who_name(whose: &history::Whose) -> String {
+fn who_name(whose: &Whose) -> String {
     match whose {
-        history::Whose::Owner(owner) => owner.to_string(),
-        history::Whose::Key(key) => format!("{key} (no bid names its owner)"),
+        Whose::Wallet(wallet) => wallet.to_string(),
+        Whose::Key(key) => format!("{key} (no bid names its wallet)"),
+    }
+}
+
+/// An accused key as the outputs name it: the wallet behind it, and the key.
+fn accused_name(key: &UInt256, held: &Wallets) -> String {
+    match Whose::of(&as_key(key), held) {
+        Whose::Wallet(wallet) => format!("{wallet}, key {}", key.to_hex_string()),
+        Whose::Key(_) => format!("key {} (no bid names its wallet)", key.to_hex_string()),
+    }
+}
+
+/// An elector's key as the chain's other reads name it.
+fn as_key(key: &UInt256) -> HashBytes {
+    HashBytes(*key.as_slice())
+}
+
+/// Where the bids are that name the rounds' validators and the stakes the elector holds.
+fn named_windows(view: &View, pasts: &[history::Past]) -> Result<Vec<history::Window>> {
+    Ok(history::merged([Some(history::bid_window(pasts)), history::held_window(&view.cfg, &view.storage)?].into_iter().flatten().collect()))
+}
+
+/// The table's key: the one the elector holds `whose`'s newest stake under, its first 8 hex digits; `-` for none.
+fn held_key(view: &View, whose: &Whose, wallets: &Wallets) -> String {
+    history::newest_stake(&view.storage, whose, wallets).map_or("-".into(), |(_, key, _)| key.to_hex_string()[..8].to_string())
+}
+
+/// The stake a complaint against `whose` would fine: its newest the elector holds.
+fn fined(view: &View, whose: &Whose, wallets: &Wallets) -> String {
+    match history::newest_stake(&view.storage, whose, wallets) {
+        Some((election, key, _)) => format!("A complaint would fine its stake under key {}, in election {}.", key.to_hex_string(), election.id),
+        None => "The elector holds no stake of it: no complaint can fine it now.".into(),
     }
 }
 
 /// `complaint count --reason outdated-node`: the rounds in which the validator's blocks carried an older node
 /// version than `version`; without `--validator`, every validator, the most rounds behind first.
-fn count_versions(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pasts: Vec<history::Past>, validator: Option<&str>, version: u32, yes: bool) -> Result<Vec<String>> {
+fn count_versions(chain: &Graphql, view: &View, interval: &Interval, pasts: Vec<history::Past>, validator: Option<&str>, version: u32, yes: bool) -> Result<Vec<String>> {
+    let cfg = &view.cfg;
     let range = (interval.from, interval.to);
-    let versions_reads = version::reads(pasts.iter().map(|p| &p.round), range) + 2;
-    let (whose, owners, shown) = match validator {
-        Some(validator) => {
-            let (whose, staking) = history::Whose::resolve(validator, chain, cfg, &pasts)?;
-            let owners = followed(chain, cfg, &pasts, &whose, &staking)?;
-            ask_reads(pasts.len(), range, versions_reads, yes)?;
-            (Some(whose), owners, progress::start(versions_reads, "the versions"))
-        }
-        None => {
-            let reads = bid_reads(chain, cfg, &pasts)? + versions_reads;
-            ask_reads(pasts.len(), range, reads, yes)?;
-            let shown = progress::start(reads, "the bids");
-            (None, history::owners(chain, cfg, &pasts)?, shown)
-        }
-    };
-    let owners = &owners;
+    let whose = validator.map(|v| Whose::resolve(v, chain, cfg, &pasts)).transpose()?;
+    let windows = named_windows(view, &pasts)?;
+    let reads = bid_reads(chain, cfg, &windows)? + version::reads(pasts.iter().map(|p| &p.round), range) + 2;
+    ask_reads(pasts.len(), range, reads, yes)?;
+    let shown = progress::start(reads, "the bids");
+    let wallets = &Wallets::read(chain, cfg, &windows)?;
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
     let parts = version::parts(chain, &rounds, &cfg.elector_address()?, version, interval.from, interval.to)?;
     let (first, last) = count::pins(chain, interval.from, interval.to, None)?;
@@ -671,14 +682,14 @@ fn count_versions(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pas
     let span = format!("from {} to {} (masterchain blocks {} to {})", utc(interval.from), utc(interval.to), first.seqno, last.seqno);
     let newer = |p: &version::Part| format!("{:.0}%", p.newer * 100.0);
     let Some(whose) = whose else {
-        let rows = version::rows(&parts, |key| history::Whose::of(key, owners), version);
-        let mut table: Vec<Vec<String>> = vec![["validator", "rounds", "behind", "no blocks", "versions", "reward"].map(String::from).to_vec()];
+        let rows = version::rows(&parts, |key| Whose::of(key, wallets), version);
+        let mut table: Vec<Vec<String>> = vec![["validator", "key", "rounds", "behind", "no blocks", "versions", "reward"].map(String::from).to_vec()];
         for (who, t) in &rows {
-            let mut cells = vec![format!("{}{}", who.short(), if t.several { "*" } else { "" })];
+            let mut cells = vec![format!("{}{}", who.short(), if t.several { "*" } else { "" }), held_key(view, who, wallets)];
             cells.extend(version::cells(t));
             table.push(cells);
         }
-        let widths: Vec<usize> = (0..6).map(|c| table.iter().map(|r| r[c].chars().count()).max().unwrap_or(0)).collect();
+        let widths: Vec<usize> = (0..7).map(|c| table.iter().map(|r| r[c].chars().count()).max().unwrap_or(0)).collect();
         let (first_part, last_part) = (parts.first().expect("a part"), parts.last().expect("a part"));
         let mut lines = vec![
             format!("Blocks {span}: {} round(s), {} validators, against version {version}.", parts.len(), rows.len()),
@@ -686,7 +697,7 @@ fn count_versions(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pas
             String::new(),
         ];
         for row in &table {
-            let cells: Vec<String> = row.iter().zip(&widths).enumerate().map(|(c, (cell, w))| if c == 0 || c == 4 { format!("{cell:<w$}") } else { format!("{cell:>w$}") }).collect();
+            let cells: Vec<String> = row.iter().zip(&widths).enumerate().map(|(c, (cell, w))| if c <= 1 || c == 5 { format!("{cell:<w$}") } else { format!("{cell:>w$}") }).collect();
             lines.push(format!("  {}", cells.join("  ").trim_end()));
         }
         lines.push(String::new());
@@ -695,11 +706,16 @@ fn count_versions(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pas
             lines.push("* held several keys in one set: they are counted together.".into());
         }
         lines.push("reward: in tokens, each pool's part of the fees the elector took while its set validated.".into());
+        lines.push(KEY_NOTE.into());
         return Ok(lines);
     };
-    let (t, each) = version::tally(&parts, |key| whose.holds(key, owners), version);
+    let (t, each) = version::tally(&parts, |key| whose.holds(key, wallets), version);
     ensure!(t.rounds > 0, "the validator was in no set {span}");
-    let mut lines = vec![format!("Validator {}: in the set in {} of {} rounds.", who_name(&whose), t.rounds, parts.len()), format!("Its blocks {span}, against version {version}:")];
+    let mut lines = vec![
+        format!("Validator {}: in the set in {} of {} rounds.", who_name(&whose), t.rounds, parts.len()),
+        fined(view, &whose, wallets),
+        format!("Its blocks {span}, against version {version}:"),
+    ];
     for (part, seen) in parts.iter().zip(&each) {
         let line = match seen {
             None => "not in the set".to_string(),
@@ -714,28 +730,30 @@ fn count_versions(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pas
 }
 
 /// `complaint count` without `--validator`: every validator elected in the interval, worst first.
-fn count_table(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pasts: Vec<history::Past>, yes: bool) -> Result<Vec<String>> {
+fn count_table(chain: &Graphql, view: &View, interval: &Interval, pasts: Vec<history::Past>, yes: bool) -> Result<Vec<String>> {
+    let cfg = &view.cfg;
     let span = (interval.from, interval.to);
-    let reads = bid_reads(chain, cfg, &pasts)? + count::all_reads(pasts.iter().map(|p| &p.round), span);
+    let windows = named_windows(view, &pasts)?;
+    let reads = bid_reads(chain, cfg, &windows)? + count::all_reads(pasts.iter().map(|p| &p.round), span);
     ask_reads(pasts.len(), span, reads, yes)?;
     let shown = progress::start(reads, "the bids");
-    let owners = &history::owners(chain, cfg, &pasts)?;
+    let wallets = &Wallets::read(chain, cfg, &windows)?;
     let rounds: Vec<Round> = pasts.into_iter().map(|p| p.round).collect();
-    let (range, rows) = count::count_all(chain, &rounds, &cfg.catchain()?, &cfg.elector_address()?, |key| history::Whose::of(key, owners), interval.from, interval.to)?;
+    let (range, rows) = count::count_all(chain, &rounds, &cfg.catchain()?, &cfg.elector_address()?, |key| Whose::of(key, wallets), interval.from, interval.to)?;
     drop(shown);
     interval.check(&range)?;
     let flagged = rows.iter().filter(|r| r.count.estimate() != Estimate::Fine).count();
     let several = rows.iter().any(|r| r.several);
     let mut table: Vec<Vec<String>> = vec![
-        ["", "", "masterchain", "", "", "shardchains", "", "", "", ""].map(String::from).to_vec(),
-        ["validator", "rounds", "made", "missed", "%", "made", "missed", "%", "reward", "estimate"].map(String::from).to_vec(),
+        ["", "", "", "masterchain", "", "", "shardchains", "", "", "", ""].map(String::from).to_vec(),
+        ["validator", "key", "rounds", "made", "missed", "%", "made", "missed", "%", "reward", "estimate"].map(String::from).to_vec(),
     ];
     for row in &rows {
-        let mut cells = vec![format!("{}{}", row.who.short(), if row.several { "*" } else { "" })];
+        let mut cells = vec![format!("{}{}", row.who.short(), if row.several { "*" } else { "" }), held_key(view, &row.who, wallets)];
         cells.extend(row.cells());
         table.push(cells);
     }
-    let widths: Vec<usize> = (0..10).map(|c| table.iter().skip(1).map(|r| r[c].chars().count()).max().unwrap_or(0)).collect();
+    let widths: Vec<usize> = (0..11).map(|c| table.iter().skip(1).map(|r| r[c].chars().count()).max().unwrap_or(0)).collect();
     let mut lines = vec![
         format!("Blocks {}: {} round(s), {} validators.", range.interval(), rounds.iter().filter(|r| r.start < interval.to && r.end.is_none_or(|e| e > interval.from)).count(), rows.len()),
         format!("{} masterchain and {} shardchain blocks. Worst first:", grouped(range.mc_total as u128), grouped(range.shard_total as u128)),
@@ -746,19 +764,23 @@ fn count_table(chain: &Graphql, cfg: &ConfigAccount, interval: &Interval, pasts:
             .iter()
             .zip(&widths)
             .enumerate()
-            .map(|(c, (cell, w))| if c == 0 || c == 9 || i == 0 { format!("{cell:<w$}") } else { format!("{cell:>w$}") })
+            .map(|(c, (cell, w))| if c <= 1 || c == 10 || i == 0 { format!("{cell:<w$}") } else { format!("{cell:>w$}") })
             .collect();
         lines.push(format!("  {}", cells.join("  ").trim_end()));
     }
     lines.push(String::new());
     lines.push(format!("{flagged} of {} have an estimate of moderate or severe.", rows.len()));
     lines.push("reward: in tokens, each pool's part of the fees the elector took while its set validated.".into());
+    lines.push(KEY_NOTE.into());
     if several {
         lines.push("* held several keys in one set: they are counted together.".into());
     }
-    lines.push("--validator shows one in full: an address, or its start as shown here.".into());
+    lines.push("--validator shows one in full: its wallet, or the wallet's start as shown here.".into());
     Ok(lines)
 }
+
+/// What the tables' key column is.
+const KEY_NOTE: &str = "key: the one the elector holds the validator's newest stake under, which a complaint fines; - for none.";
 
 /// A range of more than two rounds takes many reads of the endpoint: say how many more, and ask, unless `yes`.
 fn ask_reads(rounds: usize, range: (u32, u32), reads: usize, yes: bool) -> Result<()> {
@@ -776,13 +798,12 @@ fn reads_question(rounds: usize, (from, to): (u32, u32), reads: usize) -> Option
     (rounds > 2).then(|| format!("From {} to {} is {rounds} rounds: counting them reads the endpoint about {reads} more times and can take minutes. Go on?", utc(from), utc(to)))
 }
 
-/// The pages of bids `history::owners` reads, from one count of them: each page after the first starts again at the
-/// previous one's last logical time, and bids sent in one block can share it, so a long range can take a page or two
-/// more. The DePool proxies' pages it adds itself, once it knows the addresses the bids came from.
-fn bid_reads(chain: &Graphql, cfg: &ConfigAccount, pasts: &[history::Past]) -> Result<usize> {
-    let (from, to, min_stake) = history::bid_window(pasts);
-    let bids = chain.count_bids(&cfg.elector_address()?, min_stake, from, to)? as usize;
-    Ok(1 + bids.saturating_sub(1) / (PAGE - 1))
+/// The pages of bids `Wallets::read` reads in `windows`, from one count of each: each page after the first starts
+/// again at the previous one's last logical time, and bids sent in one block can share it, so a long range can take
+/// a page or two more.
+fn bid_reads(chain: &Graphql, cfg: &ConfigAccount, windows: &[history::Window]) -> Result<usize> {
+    let elector = cfg.elector_address()?;
+    windows.iter().map(|w| Ok(1 + (chain.count_bids(&elector, w.min_stake, w.from, w.to)? as usize).saturating_sub(1) / (PAGE - 1))).sum()
 }
 
 /// The newest election that holds a frozen stake of the validator whose key is `key` or starts with it, or
@@ -1074,19 +1095,20 @@ mod tests {
     #[test]
     fn show_recounts_only_the_evidence_it_reads() {
         let chain = Graphql::new("http://127.0.0.1:9/graphql").unwrap();
-        let shown = |description: ever_block::Cell| {
+        let shown = |description: ever_block::Cell, recounting: Option<Result<&Recounting, &str>>| {
             let (data, hash, _) = storage_with(description, 50_000 * crate::EVER, 101 * crate::EVER, 0);
             let cfg = crate::emulate::tests::config_account();
             let view = View { current: cfg.current_vset().unwrap(), next: None, cfg, elector: Cell::default(), storage: storage::read(&data).unwrap(), now: 1_000_300 };
-            show(&view, &chain, &hash.to_hex_string(), true, None).unwrap()
+            let (election, c) = view.find(&hash.to_hex_string()).unwrap();
+            describe(&view, &chain, election, c, &Wallets::default(), None, recounting)
         };
         let row = |lines: &[String], label: &str| lines.iter().find(|l| l.starts_with(&format!("  {label:<12} "))).cloned().unwrap_or_default();
-        let other = shown(BuilderData::with_raw(vec![0xab, 0xcd, 0xef, 0x01], 32).unwrap().into_cell().unwrap());
+        let other = shown(BuilderData::with_raw(vec![0xab, 0xcd, 0xef, 0x01], 32).unwrap().into_cell().unwrap(), None);
         assert_eq!(row(&other, "reason"), "  reason       in a layout this tool does not read");
         assert!(row(&other, "evidence").ends_with(": it cannot be recounted"), "{other:#?}");
         assert_eq!(row(&other, "recounted"), "");
-        // the accused is named by the address its stake came from
-        assert!(row(&other, "validator").starts_with("  validator    -1:"), "{other:#?}");
+        // the accused is named by the wallet behind its key; no bid here names one
+        assert!(row(&other, "validator").starts_with("  validator    key ") && row(&other, "validator").ends_with("(no bid names its wallet)"), "{other:#?}");
         let evidence = Evidence {
             from: 1_796_709_600,
             to: 1_796_713_200,
@@ -1097,18 +1119,16 @@ mod tests {
             shard_made: 0,
             shard_total: 1_139,
         };
-        let ours = shown(evidence.cell().unwrap());
+        let ours = shown(evidence.cell().unwrap(), Some(Err("the endpoint answers nothing")));
         assert_eq!(row(&ours, "evidence"), "  evidence     its blocks from 2026-12-08 06:00:00Z to 2026-12-08 07:00:00Z (masterchain blocks 64378224 to 64379353)");
         assert_eq!(row(&ours, "claimed"), "  claimed      masterchain 0 of 1,130 blocks, shardchains 0 of 1,139");
         assert_eq!(row(&ours, "reason"), "  reason       missed blocks");
-        // the endpoint here answers nothing
-        assert!(row(&ours, "recounted").starts_with("  recounted    cannot: "), "{ours:#?}");
+        assert_eq!(row(&ours, "recounted"), "  recounted    cannot: the endpoint answers nothing");
     }
 
     /// `vote` shows the complaint in short and leaves the evidence to `show`.
     #[test]
     fn a_voter_sees_the_complaint_in_short() {
-        let chain = Graphql::new("http://127.0.0.1:9/graphql").unwrap();
         let evidence = Evidence {
             from: 1_796_709_600,
             to: 1_796_713_200,
@@ -1123,8 +1143,8 @@ mod tests {
         let cfg = crate::emulate::tests::config_account();
         let view = View { current: cfg.current_vset().unwrap(), next: None, cfg, elector: Cell::default(), storage: storage::read(&data).unwrap(), now: 1_000_300 };
         let (election, c) = view.find(&hash.to_hex_string()).unwrap();
-        let lines = summary(&view, &chain, election, c);
-        assert!(lines[0].starts_with(&format!("Complaint {}: missed blocks, against -1:", hash.to_hex_string())), "{lines:#?}");
+        let lines = summary(&view, &Wallets::default(), election, c);
+        assert!(lines[0].starts_with(&format!("Complaint {}: missed blocks, against key ", hash.to_hex_string())), "{lines:#?}");
         assert_eq!(lines[1], "Its evidence: the blocks from 2026-12-08 06:00:00Z to 2026-12-08 07:00:00Z (masterchain blocks 64378224 to 64379353).");
         assert!(lines[2].starts_with("The fine: 101 tokens of its stake of 50,000 tokens"), "{lines:#?}");
         assert!(lines[3].starts_with("Votes: "), "{lines:#?}");
