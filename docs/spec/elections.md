@@ -29,6 +29,8 @@ Commands: [`election start`](../election/start.md), [`election stop`](../electio
 - For a DePool validator, a DePool that reads open: one that is closed or gone refuses every bid
   (`wallets.require_open_depool`, [SETUP-9](properties.md#setup-9)).
 - For a DePool validator, both proxies read as Active ([ELECT-8](properties.md#elect-8)).
+- An elector that answers TON's FunC get-methods, as mainnet's does. The kit reads no other: on a
+  network whose elector is the Solidity one, every run ends without a bid.
 - For a nominator validator, the tools image that `nominator prepare` builds is on the host: a
   bid splices its stake with it, and an image prune removes it.
 - For a denominator validator, setup stage `ready-for-elections` and the pool tools image
@@ -292,7 +294,7 @@ A run's status is the last script's. Status 1 is also how a script says "nothing
 | Status | `prepare_elections.sh`                                         | `take_part_in_elections.sh`                                     |
 | ------ | -------------------------------------------------------------- | --------------------------------------------------------------- |
 | 0      | done, or nothing was owed, or the DePool was already set       | the bid is registered, was registered before, is stopped, or waits for a signature elsewhere |
-| 1      | a failure; no election open; the node already bid              | a failure; no election open; the node already bid; the bid did not register |
+| 1      | a failure; no election open; the node already bid; a DePool's tick waits for the elector to release its ended round's stake | a failure; no election open; the node already bid; the bid did not register |
 | 3      | solo, nominator: a pending transaction to the elector or the contract | the same                                                 |
 | 4      | DePool: a pending transaction to the DePool                    | DePool: a pending transaction to the DePool or a proxy          |
 

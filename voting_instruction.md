@@ -155,12 +155,12 @@ candidate    PASS     bundled elector compiles to code 2dfaa64c33cb…
 proposal     PASS     proposal hash matches local proposal simulation with bundled elector
 baseline     PASS     current elector read from validator01's node: code 3f9e354f7c39…
 instructions PASS     ever-vm knows all 2,223 instructions of the bundled elector; the cases ran 2,174 of them, 128 kinds
-safety rules PASS     5 rules held in 97 cases and at every step of 10 scenarios (current elector: 5 held)
-tests        CHANGED  107 cases against the current elector: 96 the same, 11 changed
+safety rules PASS     5 rules held in 97 cases and at every step of 11 scenarios (current elector: 5 held)
+tests        CHANGED  108 cases against the current elector: 96 the same, 12 changed
 ```
 
 A table of the cases by method follows, then each changed case in words. With
-the bundled elector, the 11 changed cases are TON's complaint fix: a complaint's
+the bundled elector, the 12 changed cases are TON's complaint fix: a complaint's
 price is checked the right way round, and votes on complaints are saved, so that
 the votes of several validators add up to a fine. The safety rules are what no
 elector may do, such as take a fine without 2/3 of the votes or owe more than it

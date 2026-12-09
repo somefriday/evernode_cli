@@ -246,7 +246,7 @@ comments, tests and bug reports refer to it by that id. The format is in [rules.
   - `nominator prepare`, `nominator deploy`, `nominator submit`;
   - `denominator deploy`, `denominator deposit`, `denominator withdraw`, `denominator retire`,
     and the change `denominator prepare` makes once it has asked;
-  - `wallet send`;
+  - `wallet send`, `wallet drop`, `depool terminate`;
   - `node restart`, `node update`, and `node lsync` for both nodes;
   - the install step of `node sync-scripts`;
   - the payment of `vote propose -n`.

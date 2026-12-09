@@ -123,7 +123,9 @@ def refuse(store, config):
 
 def _solo_stake_reasons(store, config):
     """A solo validator's stake still at the elector, held or owed. Only this node's Safe keys can
-    bring it back, so the drop waits for it; the other types' stakes come back without this node.
+    bring it back, so the drop waits for it. A DePool's and a denominator's stakes come back through
+    their contracts; a single nominator's through its validator wallet, the Safe the archive keeps,
+    or through its owner, who can name another validator or send the request itself.
 
     Held is read from the elector's own list of past elections, never estimated: the elector
     starts a round's hold time only when it sees the set retire, which a slow switch delays."""
