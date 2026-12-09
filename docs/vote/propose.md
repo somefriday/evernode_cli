@@ -46,6 +46,7 @@ Checks the change against the contract's rules, shows it and its price, dry-runs
 - `--from`, the engine's own wallet option, is refused: use `-n` or `--pay-from FILE`.
 - The payer needs the price plus 3 tokens; the config keeps the price and returns the rest.
 - A proposal already registered is not paid for again; a change already in effect is refused.
+- A busy endpoint is asked again after a pause, which it says. If it gives up while a payment is on its way, it names the payment, which may still reach the config: check `vote status` before paying again.
 - Warns when the elections for the next round have closed: an unwon round costs one allowed loss.
 - With `-n`, it takes the node's election lock only after you answer, for the payment. While a scheduled election run holds it, nothing is paid: propose again when the run finishes.
 - A wallet file, and the key files it names, must be readable by their owner only. It is read where it is, never copied.

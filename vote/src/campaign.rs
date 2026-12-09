@@ -198,7 +198,15 @@ pub fn run(net: &Net, target: Target, opts: &Options) -> Result<Outcome> {
         }
         sleep(opts.poll);
     }
-    bail!("timed out after {:?}", opts.timeout.unwrap_or_default())
+    let timeout = opts.timeout.unwrap_or_default();
+    // a payment on its way when time runs out is not paid again by a second run that looks first
+    if let Some(p) = &st.paid {
+        bail!("timed out after {timeout:?}; payment {} has left the payer and the config's answer is still due: check `vote status` before paying again", p.message);
+    }
+    if let Some(p) = &st.unresolved {
+        bail!("timed out after {timeout:?}; payment {} may still execute: check `vote status` before paying again", p.sent.hash);
+    }
+    bail!("timed out after {timeout:?}")
 }
 
 fn pass(net: &Net, target: &Target, opts: &Options, relay: Option<&Wallet>, st: &mut State) -> Result<Step> {

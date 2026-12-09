@@ -41,6 +41,19 @@ pub fn doing(what: impl Into<String>) {
     }
 }
 
+/// A line of its own on stderr, above the progress line when one is shown.
+pub fn note(text: &str) {
+    let line = LINE.lock().expect("the progress line");
+    let mut err = std::io::stderr();
+    if line.is_some() {
+        let _ = write!(err, "\r\x1b[K");
+    }
+    let _ = writeln!(err, "{text}");
+    if let Some(l) = line.as_ref() {
+        draw(l);
+    }
+}
+
 /// One read done: the GraphQL client says so after each query.
 pub fn read() {
     let mut line = LINE.lock().expect("the progress line");

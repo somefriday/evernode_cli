@@ -94,6 +94,7 @@ impl Graphql {
                     if let Some(wait) = wait
                         && matches!(r.status().as_u16(), 429 | 502 | 503 | 504)
                     {
+                        crate::progress::note(&format!("The endpoint answered {}: asking again in {} s.", r.status().as_u16(), wait.as_secs()));
                         busy += 1;
                         sleep(wait);
                         continue;
@@ -102,6 +103,7 @@ impl Graphql {
                     if let Some(wait) = wait
                         && failed_inside(&answer)
                     {
+                        crate::progress::note(&format!("The endpoint reported its own failure: asking again in {} s.", wait.as_secs()));
                         busy += 1;
                         sleep(wait);
                         continue;
