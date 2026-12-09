@@ -1159,7 +1159,9 @@ class FocusedFeatureTests(unittest.TestCase):
     def test_a_random_port_container_does_not_stop_node_create(self):
         container = {"HostConfig": {"PortBindings": {"8080/tcp": [{"HostIp": "", "HostPort": ""}]}}}
         answers = [SimpleNamespace(stdout="abc\n"), SimpleNamespace(stdout=json.dumps([container]))]
-        with patch("evernode.docker.process.execute_command", side_effect=answers):
+        # the port is free on the host whatever this machine runs: only Docker's bindings are under test
+        with patch("evernode.docker.socket.socket"), \
+                patch("evernode.docker.process.execute_command", side_effect=answers):
             self.assertTrue(docker.is_host_port_available(9102, "tcp"))
 
     def test_import_verification_is_split_between_safe_and_depool(self):
