@@ -191,11 +191,12 @@ function Pending_To() {
 }
 
 # What one pool needs now; sends it and prints a JSON line saying what was done.
+# label is a keyword in jq 1.6 (Ubuntu 22.04's and Debian 12's), so the key is quoted and its value is $name.
 function Pool_Maintain() {
     local pool="$1" label="$2" acc state changes change_time held sent requests owed pending
     local now action="none" reason="" body result
     if ! acc=$(Pool_Read "$pool");then
-        jq -cn --arg pool "$pool" --arg label "$label" '{pool: $pool, label: $label, action: "none", error: "unreadable"}'
+        jq -cn --arg pool "$pool" --arg name "$label" '{pool: $pool, "label": $name, action: "none", error: "unreadable"}'
         return 1
     fi
     state=$(jq -r '.pool.state' <<< "$acc")
@@ -235,9 +236,9 @@ function Pool_Maintain() {
             local n=$(( requests < PAY_LIMIT ? requests : PAY_LIMIT ))
             body=$(Pool_Body pay "$n $now") && result=$(Pool_Send "$pool" "$(( NANO + n * PAY_EACH_nT ))" "$body" "Paying ${n} queued withdrawal(s) at pool ${label}") || action="pay failed" ;;
     esac
-    jq -cn --arg pool "$pool" --arg label "$label" --argjson state "$state" --arg action "$action" \
+    jq -cn --arg pool "$pool" --arg name "$label" --argjson state "$state" --arg action "$action" \
         --arg reason "$reason" --argjson requests "$requests" --argjson changes "$changes" \
-        '{pool: $pool, label: $label, state: $state, action: $action, reason: $reason,
+        '{pool: $pool, "label": $name, state: $state, action: $action, reason: $reason,
           withdraw_requests: $requests, validator_set_changes: $changes}'
     [[ $action != *failed ]]
 }
