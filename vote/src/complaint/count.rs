@@ -12,7 +12,7 @@ use tycho_types::prelude::HashBytes;
 use super::rule::{self, Estimate, Judged, Place};
 use crate::config::ValidatorSet;
 use super::history::Whose;
-use crate::graphql::Graphql;
+use crate::graphql::{Block, Graphql};
 use crate::timeline::{parse_when, utc};
 
 /// An interval must end this long before the endpoint's newest masterchain block, so that every shardchain
@@ -199,17 +199,7 @@ pub fn pins(chain: &Graphql, from: u32, to: u32, pinned: Option<(&Pin, &Pin)>) -
         }
     };
     let ends = chain.ends(first, last, from, to)?;
-    let [before, first_block, last_block, after] = &ends.edges;
-    let (Some(first_block), Some(last_block)) = (first_block, last_block) else {
-        anyhow::bail!("the endpoint lacks masterchain block {first} or {last}")
-    };
-    ensure!(
-        before.as_ref().is_some_and(|b| b.time < from) && first_block.time >= from,
-        "masterchain block {first} is not the first made at or after {}",
-        utc(from)
-    );
-    ensure!(last_block.time < to && after.as_ref().is_some_and(|b| b.time >= to), "masterchain block {last} is not the last made before {}", utc(to));
-    let found = (Pin { seqno: first, hash: UInt256::from(first_block.hash.0) }, Pin { seqno: last, hash: UInt256::from(last_block.hash.0) });
+    let found = interval_edges(first, last, from, to, &ends.edges)?;
     if let Some((pinned_first, pinned_last)) = pinned {
         for (pinned, found) in [(pinned_first, &found.0), (pinned_last, &found.1)] {
             ensure!(pinned == found, "masterchain block {} on the chain is not the one the evidence names", pinned.seqno);
@@ -218,6 +208,26 @@ pub fn pins(chain: &Graphql, from: u32, to: u32, pinned: Option<(&Pin, &Pin)>) -
     let blocks = (last - first + 1) as u64;
     ensure!(ends.mc_blocks == blocks, "the endpoint holds {} of the interval's {blocks} masterchain blocks, so it cannot count them", ends.mc_blocks);
     Ok(found)
+}
+
+/// Masterchain blocks `first` and `last`, out of `edges` (blocks `first - 1`, `first`, `last` and `last + 1`, as
+/// `Graphql::ends` reads them), checked to be the first made at or after `from` and the last made before `to`.
+fn interval_edges(first: u32, last: u32, from: u32, to: u32, edges: &[Option<Block>; 4]) -> Result<(Pin, Pin)> {
+    let [before, first_block, last_block, after] = edges;
+    let (Some(first_block), Some(last_block)) = (first_block, last_block) else {
+        anyhow::bail!("the endpoint lacks masterchain block {first} or {last}")
+    };
+    // the block before the first shows where the interval starts: an endpoint without it cannot
+    let Some(before) = before else {
+        anyhow::bail!(
+            "the endpoint lacks masterchain block {}, the one before the interval's first: start the interval after {}",
+            first - 1,
+            utc(first_block.time)
+        )
+    };
+    ensure!(before.time < from && first_block.time >= from, "masterchain block {first} is not the first made at or after {}", utc(from));
+    ensure!(last_block.time < to && after.as_ref().is_some_and(|b| b.time >= to), "masterchain block {last} is not the last made before {}", utc(to));
+    Ok((Pin { seqno: first, hash: UInt256::from(first_block.hash.0) }, Pin { seqno: last, hash: UInt256::from(last_block.hash.0) }))
 }
 
 /// The parts of `rounds` that overlap `from..to`: each round with its part's start and end.
@@ -585,6 +595,22 @@ mod tests {
         assert_eq!(When::parse("2026-12-08T15:00:00Z", "--to").unwrap(), When::Time(1_796_742_000));
         let wrong = When::parse("yesterday", "--from").unwrap_err().to_string();
         assert!(wrong.starts_with("--from: ") && wrong.ends_with(", or a masterchain block number"), "{wrong}");
+    }
+
+    #[test]
+    fn an_interval_is_bounded_by_the_blocks_around_it() {
+        let block = |time| Some(Block { hash: HashBytes::default(), time });
+        let edges = |first_time, after_time| [block(99), block(first_time), block(199), block(after_time)];
+        let (first, last) = interval_edges(5, 9, 100, 200, &edges(100, 200)).unwrap();
+        assert_eq!((first.seqno, last.seqno), (5, 9));
+        let early = interval_edges(5, 9, 100, 200, &edges(99, 200)).unwrap_err().to_string();
+        assert!(early.starts_with("masterchain block 5 is not the first made at or after"), "{early}");
+        let late = interval_edges(5, 9, 100, 200, &edges(100, 199)).unwrap_err().to_string();
+        assert!(late.starts_with("masterchain block 9 is not the last made before"), "{late}");
+        // an endpoint holding nothing before the first block says where an interval can start
+        let [_, first, last, after] = edges(100, 200);
+        let oldest = interval_edges(5, 9, 100, 200, &[None, first, last, after]).unwrap_err().to_string();
+        assert_eq!(oldest, format!("the endpoint lacks masterchain block 4, the one before the interval's first: start the interval after {}", utc(100)));
     }
 
     #[test]
