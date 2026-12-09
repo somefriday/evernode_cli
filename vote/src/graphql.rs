@@ -110,6 +110,13 @@ impl Graphql {
                     }
                     break answer;
                 }
+                // a server that is down or restarting: the request never reached it, so asking again is safe
+                Err(e) if e.is_connect() => {
+                    let Some(wait) = busy_wait(None, busy) else { return Err(e.without_url().into()) };
+                    crate::progress::note(&format!("The endpoint cannot be reached: asking again in {} s.", wait.as_secs()));
+                    busy += 1;
+                    sleep(wait);
+                }
                 // the first request on a keep-alive connection the server has just closed fails
                 Err(e) if dropped < 2 && e.is_request() => {
                     dropped += 1;
@@ -709,31 +716,45 @@ mod tests {
     /// An endpoint that gives each request the next of `answers`, as status, header lines and body, on a
     /// connection of its own; it returns how many it answered.
     fn endpoint(answers: Vec<(u16, &'static str, String)>) -> (String, std::thread::JoinHandle<usize>) {
-        use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/graphql", listener.local_addr().unwrap());
-        let answering = std::thread::spawn(move || {
-            for (status, headers, body) in &answers {
-                let mut reader = BufReader::new(listener.accept().unwrap().0);
-                let mut length = 0;
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).unwrap();
-                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                        length = value.trim().parse().unwrap();
-                    }
-                    if line == "\r\n" {
-                        break;
-                    }
+        (url, std::thread::spawn(move || serve(&listener, &answers)))
+    }
+
+    /// Answers each request on `listener` with the next of `answers`; returns how many it answered.
+    fn serve(listener: &std::net::TcpListener, answers: &[(u16, &'static str, String)]) -> usize {
+        use std::io::{BufRead, BufReader, Read, Write};
+        for (status, headers, body) in answers {
+            let mut reader = BufReader::new(listener.accept().unwrap().0);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
                 }
-                reader.read_exact(&mut vec![0; length]).unwrap();
-                let mut stream = reader.into_inner();
-                let head = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n", body.len());
-                stream.write_all(format!("{head}{body}").as_bytes()).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
             }
-            answers.len()
+            reader.read_exact(&mut vec![0; length]).unwrap();
+            let mut stream = reader.into_inner();
+            let head = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n", body.len());
+            stream.write_all(format!("{head}{body}").as_bytes()).unwrap();
+        }
+        answers.len()
+    }
+
+    #[test]
+    fn an_endpoint_that_cannot_be_reached_yet_is_asked_again() {
+        // nobody listens on the port at first: the server comes up during the first wait
+        let address = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let answered = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            serve(&std::net::TcpListener::bind(address).unwrap(), &[(200, "", r#"{"data":{"x":1}}"#.to_string())])
         });
-        (url, answering)
+        let data = Graphql::new(&format!("http://{address}/graphql")).unwrap().query("{ x }", serde_json::json!({})).unwrap();
+        assert_eq!((data["x"].as_i64(), answered.join().unwrap()), (Some(1), 1));
     }
 
     #[test]
@@ -845,8 +866,10 @@ mod tests {
 
     #[test]
     fn a_failed_request_does_not_name_the_endpoint() {
-        let chain = Graphql::new("http://127.0.0.1:9/0123SECRETPROJECTKEY/graphql").unwrap();
+        let (url, answered) = endpoint(vec![(500, "", String::new())]);
+        let chain = Graphql::new(&url.replace("/graphql", "/0123SECRETPROJECTKEY/graphql")).unwrap();
         let error = format!("{:#}", chain.check_fresh().unwrap_err());
         assert!(!error.contains("SECRETPROJECTKEY") && !error.contains("127.0.0.1"), "{error}");
+        assert_eq!(answered.join().unwrap(), 1);
     }
 }
