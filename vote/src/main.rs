@@ -368,7 +368,8 @@ pub struct KeyFile {
 }
 
 /// An error another try would not change, so the command ends at once: the payer holds too little, the
-/// operator declined, a lock is held, or a wallet's key does not fit its account. Nothing was paid or sent.
+/// operator declined or there is no terminal to ask, a lock is held, or a wallet's key does not fit its account.
+/// Nothing was paid or sent.
 #[derive(Debug)]
 pub struct Stop(pub String);
 
@@ -668,10 +669,13 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
 }
 
-/// Asks `question` on the terminal: true for y or yes. Without a terminal nobody can answer, so it fails.
+/// Asks `question` on the terminal: true for y or yes. Without a terminal nobody can answer, and another try would
+/// not change that: a `Stop`.
 pub fn confirm(question: &str) -> Result<bool> {
     use std::io::{BufRead, IsTerminal, Write};
-    ensure!(std::io::stdin().is_terminal(), "{question}: no terminal to ask in; pass --yes to pay without asking");
+    if !std::io::stdin().is_terminal() {
+        return Err(Stop(format!("{question}: no terminal to ask in; pass --yes to pay without asking")).into());
+    }
     print!("{question} [y/N] ");
     std::io::stdout().flush()?;
     let mut answer = String::new();
@@ -707,6 +711,18 @@ pub fn wait_for(timeout: Duration, mut check: impl FnMut() -> Result<bool>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A question nobody can answer ends the command at once: a campaign retries other errors until it times out.
+    #[test]
+    fn a_question_without_a_terminal_stops_the_command() {
+        use std::io::IsTerminal;
+        if std::io::stdin().is_terminal() {
+            return; // run by hand in a terminal, the question would wait for an answer
+        }
+        let e = confirm("Pay?").unwrap_err();
+        assert!(e.downcast_ref::<Stop>().is_some(), "{e:#}");
+        assert!(format!("{e:#}").contains("no terminal to ask in; pass --yes"), "{e:#}");
+    }
 
     /// The help of `subcommand`, as evernode shows it or as a direct run does.
     fn help(under_evernode: bool, subcommand: &str) -> String {

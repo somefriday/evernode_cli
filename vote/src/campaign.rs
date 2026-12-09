@@ -280,8 +280,8 @@ fn pass(net: &Net, target: &Target, opts: &Options, relay: Option<&Wallet>, st: 
                 st.unexecuted += 1;
                 return Err(e);
             }
-            // the payer is short of funds, the operator declined, or the payer's key does not fit its account:
-            // another pass changes nothing
+            // the payer is short of funds, the operator declined or no terminal can ask, or the payer's key does
+            // not fit its account: another pass changes nothing
             Err(e) if e.downcast_ref::<Stop>().is_some() => return Ok(Step::Fail(e)),
             // a dry run that fails will fail again: stop; anything else is retried
             Err(e) => return if format!("{e:#}").starts_with("dry run") { Ok(Step::Fail(e)) } else { Err(e) },
