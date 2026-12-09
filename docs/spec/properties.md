@@ -520,7 +520,8 @@ them in 0.6.31 ([SETUP-8](#setup-8)). The rule is kept below as it stood.
 **A DePool is closed only by its own key, with its elections off.**
 
 - **Rule.** `depool terminate` sends `terminator()` only for a DePool that reads open, signed with
-  the DePool's key from `keys/`, and only while the node has no election schedule that can bid.
+  the DePool's key from `keys/`, only while both its proxies read as Active, and only while the node
+  has no election schedule that can bid.
   Every tick it sends goes from the Safe after the proxies are topped up, under the node's operation
   and election locks.
   `election start` refuses a DePool that reads closed or is gone.
@@ -528,7 +529,8 @@ them in 0.6.31 ([SETUP-8](#setup-8)). The rule is kept below as it stood.
   running would only fail. A stake on its way back from the elector passes through a proxy, and a
   frozen proxy keeps it.
 - **Enforced by.** `wallets._terminate_profile`, `wallets._require_depool_key`,
-  `wallets.depool_terminate`, `wallets.require_open_depool`, `setup_actions.ELECTION_LOCKED_ACTIONS`.
+  `wallets.require_live_proxies`, `wallets.depool_terminate`, `wallets.require_open_depool`,
+  `setup_actions.ELECTION_LOCKED_ACTIONS`.
 - **Checked by.** `tests/test_depool_terminate.py`, `tests/test_depool_commands.py`.
 
 ### SETUP-10

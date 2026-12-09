@@ -312,6 +312,17 @@ class DepoolTerminateTests(unittest.TestCase):
         tick.assert_not_called()
         self.assertIn("does not read closed after 0 s. Run the command again to check", out)
 
+    def test_a_proxy_that_is_frozen_or_missing_stops_it_before_the_question(self):
+        for status, refused in [("Frozen", "is frozen; restore it first"), ("Nonexist", "does not exist and cannot be rebuilt")]:
+            with self.subTest(status=status):
+                code, out, terminator, tick, _ = self.run_terminate(states=[state(False)], status=status, tty_answer="y")
+                self.assertEqual(code, 1)
+                self.assertIn(refused, out)
+                self.assertNotIn("closes the DePool for good", unframed(out))
+                self.asked.assert_not_called()
+                terminator.assert_not_called()
+                tick.assert_not_called()
+
     def test_after_closing_a_failure_says_the_depool_is_closed(self):
         code, out, _, tick, _ = self.run_terminate(
             "--yes", states=[state(False), state(False), state(True)],

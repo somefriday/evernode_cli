@@ -783,16 +783,17 @@ def proxy_alarm(index, proxy, status):
         ])
 
 
-def require_live_proxies(store, config):
+def require_live_proxies(store, config, state=None):
     """Refuse unless both of the DePool's proxies read as Active (ELECT-8). The
     DePool sends each round's stake to the elector, and recovers it, through
     them, and the elector keeps an answer that bounces off a frozen one. Both
     are read before deciding, so each frozen or missing one gets its alarm; one
-    that cannot be read may be frozen."""
-    profile = node_wallet_profile(config)
-    state = scripts.read_depool_state(
-        store, config, profile["depool_address"], profile["wallet_address"]
-    )
+    that cannot be read may be frozen. STATE is the DePool's, if read already."""
+    if state is None:
+        profile = node_wallet_profile(config)
+        state = scripts.read_depool_state(
+            store, config, profile["depool_address"], profile["wallet_address"]
+        )
     proxies = state.get("proxies") or []
     if not proxies:
         raise process.OperationError("The DePool's proxies could not be read; nothing was sent")
@@ -1236,6 +1237,9 @@ def review_depool_terminate(store, config):
         return (f"Send {name}'s closed DePool a tick from the Safe, so that its rounds that are due "
                 "complete? 1 token goes with it, and the DePool returns the change.")
     _require_depool_key(store, config)
+    # the closed DePool returns its stakes through the proxies: a frozen or missing one stops it here, before it
+    # is closed for good
+    require_live_proxies(store, config, state)
     ui.alarm(textwrap.wrap(TERMINATE_WARNING, 76))
     return "Are you sure you want to terminate depool?"
 

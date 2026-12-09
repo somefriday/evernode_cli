@@ -329,9 +329,11 @@ Command: [`depool terminate`](../depool/terminate.md). Code: `wallets.review_dep
 
 1. Read the DePool (`scripts.read_depool_state`). An account that does not exist is a DePool that is
    gone: nothing is asked or sent.
-2. Print it, open or closed, with each round that holds a stake and its step. An open DePool gets
-   the red warning and "Are you sure you want to terminate depool?"; a closed one, the question
-   whether to send it a tick.
+2. Print it, open or closed, with each round that holds a stake and its step. An open DePool's
+   proxies are checked as an election run checks them (`wallets.require_live_proxies`): one that is
+   frozen, missing or not active refuses the command before the question, with nothing sent. An open
+   DePool then gets the red warning and "Are you sure you want to terminate depool?"; a closed one,
+   the question whether to send it a tick.
 3. Read the elector's list of the elections whose stakes it holds
    (`scripts.read_elector_past_elections`) and the validator sets (`nodes.validator_set_starts`).
    Refuse while a round of the DePool that waits for its stake (step 4 or 6, no completion reason)
