@@ -237,7 +237,8 @@ a local network (the ever-gql project).
 - **A busy server.** An answer of 429, 502, 503 or 504, or one whose GraphQL error the server reports as its own
   (`INTERNAL_SERVER_ERROR`, as when it loses its database connection), is asked again after 2, 4, 8 and 16 s, or
   after the server's `Retry-After`, a minute at most; then it is reported. So is a server that cannot be reached
-  (down or restarting: nothing was sent). Each wait is said on stderr. Queries go one at a time.
+  (down or restarting: nothing was sent). A request with no answer within 60 s is asked twice more. Each wait is said
+  on stderr. Queries go one at a time.
 - **Follow-up.** `blockchain.transactions_by_in_msg` gives the transaction a message caused, with its exit
   code and the internal messages it sent (`out_messages { hash dst }`). A message with no transaction by its
   expiry (plus 20 s for indexing) did not land. A wallet sends its next message only after the previous

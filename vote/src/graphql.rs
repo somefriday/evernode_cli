@@ -27,6 +27,8 @@ const DELIVERY: Duration = Duration::from_secs(60);
 const BUSY_WAITS: [u64; 4] = [2, 4, 8, 16];
 /// The longest wait a server's own `Retry-After` gets, in seconds.
 const MAX_WAIT: u64 = 60;
+/// How long one request may take, answer included.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct Graphql {
     url: String,
@@ -78,7 +80,11 @@ impl Executed {
 
 impl Graphql {
     pub fn new(url: &str) -> Result<Self> {
-        let http = reqwest::blocking::Client::builder().timeout(Duration::from_secs(60)).build()?;
+        Self::with_timeout(url, REQUEST_TIMEOUT)
+    }
+
+    fn with_timeout(url: &str, timeout: Duration) -> Result<Self> {
+        let http = reqwest::blocking::Client::builder().timeout(timeout).build()?;
         Ok(Self { url: url.to_string(), http })
     }
 
@@ -117,8 +123,12 @@ impl Graphql {
                     busy += 1;
                     sleep(wait);
                 }
-                // the first request on a keep-alive connection the server has just closed fails
+                // the first request on a keep-alive connection the server has just closed fails; so does one the
+                // server did not answer in time, which is said, as each try waits the whole timeout
                 Err(e) if dropped < 2 && e.is_request() => {
+                    if e.is_timeout() {
+                        crate::progress::note("The endpoint did not answer in time: asking again.");
+                    }
                     dropped += 1;
                     sleep(Duration::from_secs(1));
                 }
@@ -743,6 +753,22 @@ mod tests {
             stream.write_all(format!("{head}{body}").as_bytes()).unwrap();
         }
         answers.len()
+    }
+
+    #[test]
+    fn a_request_the_endpoint_does_not_answer_in_time_is_asked_again() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/graphql", listener.local_addr().unwrap());
+        let answered = std::thread::spawn(move || {
+            // the first request gets no answer before the client gives up on it
+            let unanswered = listener.accept().unwrap().0;
+            std::thread::sleep(Duration::from_millis(1500));
+            drop(unanswered);
+            serve(&listener, &[(200, "", r#"{"data":{"x":1}}"#.to_string())])
+        });
+        let chain = Graphql::with_timeout(&url, Duration::from_secs(1)).unwrap();
+        assert_eq!(chain.query("{ x }", serde_json::json!({})).unwrap()["x"], 1);
+        assert_eq!(answered.join().unwrap(), 1);
     }
 
     #[test]
