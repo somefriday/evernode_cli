@@ -155,6 +155,7 @@ class ConfigTests(unittest.TestCase):
             store.save_node_config(config)
             with (
                 patch("evernode.docker.inspect_container", return_value=None),
+                patch("evernode.docker.remove_node_network"),
                 patch(
                     "evernode.elections.node_election_cron_path",
                     return_value=Path(temporary) / "evernode-node-01",
@@ -195,6 +196,7 @@ class ConfigTests(unittest.TestCase):
             with (
                 patch("evernode.nodes.stop_node"),
                 patch("evernode.docker.inspect_managed_container", return_value=None),
+                patch("evernode.docker.remove_node_network"),
             ):
                 nodes.remove_node(store, node_config, purge=True)
             for directory in ("keys", "node_cfg", "elections"):
