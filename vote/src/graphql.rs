@@ -22,7 +22,8 @@ const INDEXING_LAG: Duration = Duration::from_secs(3);
 const MAX_LAG: Duration = Duration::from_secs(60);
 /// An internal message between masterchain accounts executes in the next block or two.
 const DELIVERY: Duration = Duration::from_secs(60);
-/// A busy or failing server (429, 502, 503, 504) is asked again after these waits in seconds, then reported.
+/// A busy or failing server (429, 502, 503, 504, or its own error inside the answer) is asked again after these
+/// waits in seconds, then reported.
 const BUSY_WAITS: [u64; 4] = [2, 4, 8, 16];
 /// The longest wait a server's own `Retry-After` gets, in seconds.
 const MAX_WAIT: u64 = 60;
@@ -89,13 +90,23 @@ impl Graphql {
             // be repeated (a message is identified by its hash)
             match self.http.post(&self.url).json(&body).send() {
                 Ok(r) => {
-                    let retry_after = r.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok());
-                    if let Some(wait) = busy_wait(r.status().as_u16(), retry_after, busy) {
+                    let wait = busy_wait(r.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()), busy);
+                    if let Some(wait) = wait
+                        && matches!(r.status().as_u16(), 429 | 502 | 503 | 504)
+                    {
                         busy += 1;
                         sleep(wait);
                         continue;
                     }
-                    break r.error_for_status().and_then(|r| r.json()).map_err(reqwest::Error::without_url)?;
+                    let answer: serde_json::Value = r.error_for_status().and_then(|r| r.json()).map_err(reqwest::Error::without_url)?;
+                    if let Some(wait) = wait
+                        && failed_inside(&answer)
+                    {
+                        busy += 1;
+                        sleep(wait);
+                        continue;
+                    }
+                    break answer;
                 }
                 // the first request on a keep-alive connection the server has just closed fails
                 Err(e) if dropped < 2 && e.is_request() => {
@@ -661,15 +672,18 @@ fn out_message(m: &serde_json::Value) -> Result<OutMessage> {
     })
 }
 
-/// The wait before asking again a server that answered `status`, after `tried` waits: its own `Retry-After` in
-/// seconds, a minute at most, or the next of [`BUSY_WAITS`]; `None` to report the answer.
-fn busy_wait(status: u16, retry_after: Option<&str>, tried: usize) -> Option<Duration> {
-    if !matches!(status, 429 | 502 | 503 | 504) {
-        return None;
-    }
+/// The wait before asking a busy or failing server again, after `tried` waits: its own `Retry-After` in seconds, a
+/// minute at most, or the next of [`BUSY_WAITS`]; `None` to report the answer.
+fn busy_wait(retry_after: Option<&str>, tried: usize) -> Option<Duration> {
     let next = *BUSY_WAITS.get(tried)?;
     let asked = retry_after.and_then(|s| s.trim().parse::<u64>().ok());
     Some(Duration::from_secs(asked.map_or(next, |s| s.min(MAX_WAIT))))
+}
+
+/// Whether a server says inside its answer that it failed itself, as when it loses its database connection: a
+/// GraphQL error coded `INTERNAL_SERVER_ERROR`.
+fn failed_inside(answer: &serde_json::Value) -> bool {
+    answer["errors"].as_array().is_some_and(|errors| errors.iter().any(|e| e["extensions"]["code"] == "INTERNAL_SERVER_ERROR"))
 }
 
 fn last_trans_lt(account: &Cell) -> Result<u64> {
@@ -731,6 +745,16 @@ mod tests {
         let error = format!("{:#}", Graphql::new(&url).unwrap().query("{ x }", serde_json::json!({})).unwrap_err());
         assert!(error.contains("504") && !error.contains("127.0.0.1"), "{error}");
         assert_eq!(answered.join().unwrap(), 5);
+        // a failure the server reports inside its answer is asked again; an error in the query is not, nor a 500
+        let lost = r#"{"errors":[{"message":"socket hang up","extensions":{"code":"INTERNAL_SERVER_ERROR"}}]}"#;
+        let (url, answered) = endpoint(vec![(200, "Retry-After: 0\r\n", lost.into()), (200, "", r#"{"data":{"x":1}}"#.into())]);
+        assert_eq!(Graphql::new(&url).unwrap().query("{ x }", serde_json::json!({})).unwrap()["x"], 1);
+        assert_eq!(answered.join().unwrap(), 2);
+        for (status, answer) in [(200, r#"{"errors":[{"message":"Cannot query field","extensions":{"code":"GRAPHQL_VALIDATION_FAILED"}}]}"#), (500, "")] {
+            let (url, answered) = endpoint(vec![(status, "Retry-After: 0\r\n", answer.into())]);
+            assert!(Graphql::new(&url).unwrap().query("{ x }", serde_json::json!({})).is_err());
+            assert_eq!(answered.join().unwrap(), 1);
+        }
     }
 
     /// A message's body as the elector answers a bid: `op` and a query id.
@@ -809,14 +833,12 @@ mod tests {
     #[test]
     fn the_waits_double_or_follow_the_server() {
         let secs = |s| Some(Duration::from_secs(s));
-        assert_eq!(busy_wait(503, None, 0), secs(2));
-        assert_eq!(busy_wait(429, None, 3), secs(16));
-        assert_eq!(busy_wait(429, None, 4), None);
-        assert_eq!(busy_wait(429, Some("5"), 0), secs(5));
-        assert_eq!(busy_wait(502, Some("3600"), 0), secs(60));
-        assert_eq!(busy_wait(503, Some("Wed, 09 Dec 2026 07:28:00 GMT"), 1), secs(4));
-        assert_eq!(busy_wait(500, None, 0), None);
-        assert_eq!(busy_wait(400, None, 0), None);
+        assert_eq!(busy_wait(None, 0), secs(2));
+        assert_eq!(busy_wait(None, 3), secs(16));
+        assert_eq!(busy_wait(None, 4), None);
+        assert_eq!(busy_wait(Some("5"), 0), secs(5));
+        assert_eq!(busy_wait(Some("3600"), 0), secs(60));
+        assert_eq!(busy_wait(Some("Wed, 09 Dec 2026 07:28:00 GMT"), 1), secs(4));
     }
 
     #[test]
