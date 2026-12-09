@@ -29,11 +29,13 @@ It exits 0 only if all four hold on Linux.
 
 `host setup` shows its plan, asks, then:
 
-1. Installs with apt: `ca-certificates`, `curl`, `git`, `jq`, `bc`, `gawk`, `rsync`, `util-linux`,
+1. Installs with apt: `ca-certificates`, `curl`, `git`, `bc`, `gawk`, `rsync`, `util-linux`,
    `procps`, `cron`, `chrony`.
 2. Installs Docker Engine, Buildx and Compose from Docker's own repository, each only when it is
    missing.
-3. Downloads `yq` 4.44.5 for the host's architecture to `/usr/local/bin/yq`.
+3. Downloads `jq` 1.7.1 and `yq` 4.44.5 for the host's architecture (`dpkg --print-architecture`) to
+   `/usr/local/bin`, each installed only if its SHA-256 is the one `host.PINNED_TOOLS` pins for that
+   architecture (`host._install_pinned_tool`).
 4. Enables and starts `docker`, `cron` and `chrony`.
 5. Builds the vote engine with Docker into `/usr/local/bin`, unless the right version is there.
 6. Runs the check of `host check`. A check that still fails is an error.

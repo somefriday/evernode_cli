@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -610,6 +611,7 @@ class FocusedFeatureTests(unittest.TestCase):
             patch("evernode.host._find_command", return_value="/usr/bin/docker"),
             patch("evernode.host.process.execute_command", side_effect=execute),
             patch("evernode.host.install_vote_engine", side_effect=lambda: order.append("engine")),
+            patch("evernode.host._install_pinned_tool"),
             patch(
                 "evernode.host.collect_host_dependency_report",
                 side_effect=lambda: order.append("check") or report,
@@ -649,6 +651,7 @@ class FocusedFeatureTests(unittest.TestCase):
             patch("evernode.host.install_vote_engine"),
             patch("pathlib.Path.mkdir"),
             patch("pathlib.Path.write_text") as write_source,
+            patch("evernode.host._install_pinned_tool"),
             patch("os.chmod"),
         ):
             self.assertEqual(host.install_host_dependencies(), report)
@@ -696,6 +699,7 @@ class FocusedFeatureTests(unittest.TestCase):
             patch("evernode.host.install_vote_engine"),
             patch("pathlib.Path.mkdir"),
             patch("pathlib.Path.write_text"),
+            patch("evernode.host._install_pinned_tool"),
             patch("os.chmod"),
         ):
             self.assertEqual(host.install_host_dependencies(), report)
@@ -711,6 +715,47 @@ class FocusedFeatureTests(unittest.TestCase):
             )
         )
         self.assertFalse(any("docker-ce" in command for command in installs))
+
+    def test_every_pinned_tool_has_a_build_for_amd64_and_arm64(self):
+        for name, (url, digests) in host.PINNED_TOOLS.items():
+            with self.subTest(name):
+                self.assertEqual(set(digests), {"amd64", "arm64"})
+                self.assertTrue(all(re.fullmatch("[0-9a-f]{64}", d) for d in digests.values()))
+                self.assertTrue(url.startswith("https://") and "{arch}" in url)
+
+    def test_a_pinned_tool_is_installed_only_with_its_pinned_hash(self):
+        build = b"the pinned build"
+        downloads = []
+
+        def execute(command, **_kwargs):
+            if command[0] == "curl":
+                downloads.append(command[-3])
+                Path(command[-1]).write_bytes(served)
+            return SimpleNamespace(stdout="", stderr="", returncode=0)
+
+        pins = {"jq": ("https://example.org/jq-{arch}", {"arm64": hashlib.sha256(build).hexdigest()})}
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(host, "TOOL_DIRECTORY", Path(directory)),
+            patch.dict(host.PINNED_TOOLS, pins, clear=True),
+            patch("evernode.host.process.execute_command", side_effect=execute),
+        ):
+            (Path(directory) / "jq").write_bytes(b"the one installed before")
+            served = b"another build"
+            with self.assertRaises(process.OperationError) as caught:
+                host._install_pinned_tool("jq", "arm64")
+            self.assertIn("not the pinned", str(caught.exception))
+            self.assertEqual(os.listdir(directory), ["jq"])
+            self.assertEqual((Path(directory) / "jq").read_bytes(), b"the one installed before")
+            served = build
+            host._install_pinned_tool("jq", "arm64")
+            self.assertEqual((Path(directory) / "jq").read_bytes(), build)
+            self.assertEqual(os.stat(Path(directory) / "jq").st_mode & 0o777, 0o755)
+            self.assertEqual(os.listdir(directory), ["jq"])
+            self.assertEqual(downloads, ["https://example.org/jq-arm64"] * 2)
+            with self.assertRaises(process.OperationError) as caught:
+                host._install_pinned_tool("jq", "amd64")
+            self.assertIn("pinned for arm64 only, not amd64", str(caught.exception))
 
     def created_node(self):
         """What node create leaves: a running node with no validator role yet."""

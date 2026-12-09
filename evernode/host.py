@@ -1,13 +1,36 @@
 """Host dependency inspection and installation for supported Linux hosts."""
 
+import hashlib
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 from . import process, voting
 
+JQ_VERSION = "1.7.1"
 YQ_VERSION = "4.44.5"
+# The tools host setup installs from their releases, not from apt: each one's download for an architecture
+# `dpkg --print-architecture` names, and the SHA-256 of that release's build. The kit runs on the host, and
+# the distributions' own jq differs (1.6 on Ubuntu 22.04 and Debian 12).
+PINNED_TOOLS = {
+    "jq": (
+        f"https://github.com/jqlang/jq/releases/download/jq-{JQ_VERSION}/jq-linux-{{arch}}",
+        {
+            "amd64": "5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5",
+            "arm64": "4dd2d8a0661df0b22f1bb9a1f9830f06b6f3b8f7d91211a1ef5d7c4f06a8b4a5",
+        },
+    ),
+    "yq": (
+        f"https://github.com/mikefarah/yq/releases/download/v{YQ_VERSION}/yq_linux_{{arch}}",
+        {
+            "amd64": "638c4b251c49201fc94b598834b715f8f1c6e9b1854d2820772d2c79f0289002",
+            "arm64": "8205dd975725cd13bf8ecb03a9ef48ef64fdffdbf2e23cbdd7a4462c5e386211",
+        },
+    ),
+}
+TOOL_DIRECTORY = Path("/usr/local/bin")
 REQUIRED_COMMANDS = (
     "docker",
     "git",
@@ -177,12 +200,11 @@ def _supported_release():
 def get_setup_plan():
     distro, _ = _supported_release()
     return (
-        "install git, jq, bc, gawk, rsync, cron and chrony; Docker Engine, "
+        "install git, bc, gawk, rsync, cron and chrony; Docker Engine, "
         "Buildx and Compose from Docker's official "
         + distro.title()
-        + " repository when missing; yq "
-        + YQ_VERSION
-        + " to /usr/local/bin/yq; then enable docker, cron and chrony; build the vote engine "
+        + f" repository when missing; jq {JQ_VERSION} and yq {YQ_VERSION} to {TOOL_DIRECTORY}, "
+        + "each only with its pinned SHA-256; then enable docker, cron and chrony; build the vote engine "
         + f"{voting.ENGINE} {voting.ENGINE_VERSION} into {ENGINE_DIRECTORY} with Docker "
         + "unless it is installed"
     )
@@ -224,6 +246,37 @@ def _configure_docker_repository(distro, codename):
     process.execute_command(["apt-get", "update"], timeout=600)
 
 
+def _install_pinned_tool(name, architecture):
+    """Download one of PINNED_TOOLS for this architecture and put it in TOOL_DIRECTORY only if its
+    SHA-256 is the pinned one; otherwise the command already there stays as it was."""
+    url, digests = PINNED_TOOLS[name]
+    expected = digests.get(architecture)
+    if expected is None:
+        raise process.OperationError(
+            f"{name} is pinned for {', '.join(digests)} only, not {architecture}"
+        )
+    target = TOOL_DIRECTORY / name
+    descriptor, partial = tempfile.mkstemp(prefix=f".{name}.", dir=TOOL_DIRECTORY)
+    os.close(descriptor)
+    try:
+        process.execute_command(
+            ["curl", "--proto", "=https", "--tlsv1.2", "-fL", url.format(arch=architecture), "-o", partial],
+            timeout=300,
+        )
+        digest = hashlib.sha256(Path(partial).read_bytes()).hexdigest()
+        if digest != expected:
+            raise process.OperationError(
+                f"{name}: the download's SHA-256 is {digest}, not the pinned {expected}; "
+                f"{target} is left as it was"
+            )
+        os.chmod(partial, 0o755)
+        os.replace(partial, target)
+    finally:
+        if os.path.exists(partial):
+            os.unlink(partial)
+    process.execute_command([str(target), "--version"], timeout=60)
+
+
 def install_host_dependencies():
     """Install the supported Docker runtime and script dependencies on Ubuntu or Debian."""
     distro, codename = _supported_release()
@@ -236,7 +289,6 @@ def install_host_dependencies():
             "ca-certificates",
             "curl",
             "git",
-            "jq",
             "bc",
             "gawk",
             "rsync",
@@ -273,29 +325,13 @@ def install_host_dependencies():
         if compose_missing:
             packages.append("docker-compose-plugin")
         process.execute_command(packages, timeout=600)
-    # yq ships one binary per architecture; an amd64 download on an arm64 server
-    # installs a command that exists and cannot run.
+    # one build per architecture: an amd64 download on an arm64 server installs a
+    # command that exists and cannot run.
     architecture = process.execute_command(
         ["dpkg", "--print-architecture"]
     ).stdout.strip()
-    process.execute_command(
-        [
-            "curl",
-            "--proto",
-            "=https",
-            "--tlsv1.2",
-            "-fL",
-            "https://github.com/mikefarah/yq/releases/download/v"
-            + YQ_VERSION
-            + "/yq_linux_"
-            + architecture,
-            "-o",
-            "/usr/local/bin/yq",
-        ],
-        timeout=300,
-    )
-    os.chmod("/usr/local/bin/yq", 0o755)
-    process.execute_command(["/usr/local/bin/yq", "--version"], timeout=60)
+    for name in PINNED_TOOLS:
+        _install_pinned_tool(name, architecture)
     process.execute_command(
         ["systemctl", "enable", "--now", "docker", "cron", "chrony"], timeout=120
     )

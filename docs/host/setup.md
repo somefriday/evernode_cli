@@ -11,7 +11,7 @@ evernode host check
 
 ## What it does
 
-Installs `ca-certificates`, `curl`, `git`, `jq`, `bc`, `gawk`, `rsync`, `util-linux`, `procps`, `cron` and `chrony` with apt, Docker Engine with Buildx and Compose from Docker's own repository when they are missing, and `yq` v4 to `/usr/local/bin/yq`. Then it enables `docker`, `cron` and `chrony`, and builds the vote engine `evernode-vote` into `/usr/local/bin` with Docker, from the sources installed with evernode.
+Installs `ca-certificates`, `curl`, `git`, `bc`, `gawk`, `rsync`, `util-linux`, `procps`, `cron` and `chrony` with apt, Docker Engine with Buildx and Compose from Docker's own repository when they are missing, and `jq` 1.7.1 and `yq` 4.44.5 from their releases to `/usr/local/bin`. Then it enables `docker`, `cron` and `chrony`, and builds the vote engine `evernode-vote` into `/usr/local/bin` with Docker, from the sources installed with evernode.
 
 ## Flags
 
@@ -23,7 +23,7 @@ Installs `ca-certificates`, `curl`, `git`, `jq`, `bc`, `gawk`, `rsync`, `util-li
 ## Behaviour
 
 - Needs root, Ubuntu or Debian with a known release codename, and network access.
-- `/usr/local/bin/yq` is replaced on every run with the build for this machine's architecture.
+- `/usr/local/bin/jq` and `/usr/local/bin/yq` are replaced on every run with the build for this machine's architecture, amd64 or arm64, only if its SHA-256 is the pinned one; a download that differs is refused and the command already there stays. The node's scripts run on the host, so every host runs the same jq whatever its distribution ships.
 - The vote engine is built only when it is missing or not the version this evernode needs, so run `host setup` again after each upgrade. A first build took about 9 minutes and 1 GB of memory on 2 CPUs; more CPUs build faster and use more memory, up to 3 GB.
 - The firewall is not touched: open each node's ADNL UDP port yourself.
 - It ends with the same check as `host check` and fails if anything is still missing.
