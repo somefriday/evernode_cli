@@ -268,7 +268,7 @@ def _archive(store, config):
     dropped = store.node_directory(config["name"]) / "dropped"
     dropped.mkdir(mode=0o700, exist_ok=True)
     storage.validate_private_path(dropped)
-    stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     # A second drop in the same second, after a first one stopped half-way, gets its own folder.
     for number in range(1, 100):
         folder = dropped / (stamp if number == 1 else f"{stamp}-{number}")
@@ -340,7 +340,7 @@ def drop(store, config):
     moved += _keep(folder, [directory / nominator.WORK_SUBDIRECTORY, directory / denominator.WORK_SUBDIRECTORY])
     profile = config.get("wallet") or {}
     storage.write_private_text_atomically(folder / "record.json", json.dumps({
-        "dropped_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+        "dropped_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "validator_type": kind,
         "wallet": profile,
         "settings": config.get("settings"),
