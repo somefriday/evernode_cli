@@ -83,9 +83,11 @@ Commands: [`complaint count`](../complaint/count.md), and the recount in
    each holds (param 34). A round runs from the first key block that holds its set to the first that
    holds the next (`history::rounds`).
 2. The owners: a bid's sender owns the key it names, and a sender that answers a DePool proxy's
-   `getProxyInfo` counts as that DePool. The bids are those the elector received of at least param
-   17's smallest minimum stake, from an hour before the first election opened (param 15) to the last
-   set's start, paged by logical time; messages that share one are kept by their ids.
+   `getProxyInfo` counts as that DePool. The bids are those the elector kept of at least param 17's
+   smallest minimum stake, from an hour before the first election opened (param 15) to the last set's
+   start, paged by logical time; messages that share one are kept by their ids. A bid the elector
+   aborted on, or sent back with op 0xee6f454c, as it does one with a bad signature or a key that bid
+   from another address, names nobody (`Graphql::bids`).
    - Without `--validator`, every bid, in one pass (`history::owners`).
    - With it, only the bids the validator's own addresses sent (`history::owners_of`): the owner is
      found first (step 3), and a DePool's addresses are its two proxies, which its `getDePoolInfo`

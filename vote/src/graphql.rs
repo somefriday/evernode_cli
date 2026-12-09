@@ -338,6 +338,24 @@ pub(crate) fn bid_key(body: &Cell) -> Result<Option<HashBytes>> {
     Ok(Some(s.load_u256()?))
 }
 
+/// Whether the elector kept a bid, by its transaction on it: a bid it refuses (a bad signature, another election, a
+/// key that bid from another address, a closed election) it sends back with op 0xee6f454c, and one it aborts on
+/// bounces back.
+fn kept(transaction: &serde_json::Value) -> Result<bool> {
+    ensure!(transaction.is_object(), "GraphQL: the endpoint has no transaction of the elector on a bid");
+    if transaction["aborted"].as_bool().context("GraphQL: a transaction without aborted")? {
+        return Ok(false);
+    }
+    for message in transaction["out_messages"].as_array().into_iter().flatten() {
+        if let Some(body) = message["body"].as_str()
+            && Boc::decode_base64(body)?.as_slice()?.load_u32().ok() == Some(0xee6f_454c)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(crate) fn key_set(block: &serde_json::Value) -> Result<KeySet> {
     let config = &block["master"]["config"];
     let p34 = &config["p34"];
@@ -412,9 +430,9 @@ impl Graphql {
         }
     }
 
-    /// The bids the elector received from `from` to `to` with `min_value` or more, from `senders` only where
-    /// given: who sent each, by the validator key it names (`process_new_stake`, op 0x4e73744b). A page of 50
-    /// messages per query.
+    /// The bids the elector kept from `from` to `to` with `min_value` or more, from `senders` only where given:
+    /// who sent each, by the validator key it names (`process_new_stake`, op 0x4e73744b). A page of 50 messages per
+    /// query.
     pub fn bids(&self, elector: &StdAddr, min_value: u128, from: u32, to: u32, senders: Option<&[StdAddr]>) -> Result<Vec<(HashBytes, StdAddr)>> {
         let mut bids = Vec::new();
         // messages from different accounts can share a logical time: each page starts at the last one's, and the
@@ -427,7 +445,8 @@ impl Graphql {
         loop {
             let query = format!(
                 "{{ messages(filter: {{dst: {{eq: \"{elector}\"}}, value: {{ge: \"{min_value}\"}}, created_at: {{ge: {from}, le: {to}}}, \
-                 created_lt: {{ge: \"{after}\"}}{from_senders}}}, orderBy: [{{path: \"created_lt\"}}], limit: {PAGE}) {{ id src body created_lt }} }}"
+                 created_lt: {{ge: \"{after}\"}}{from_senders}}}, orderBy: [{{path: \"created_lt\"}}], limit: {PAGE}) \
+                 {{ id src body created_lt dst_transaction {{ aborted out_messages {{ body }} }} }} }}"
             );
             let data = self.query(&query, serde_json::json!({}))?;
             let page = data.pointer("/messages").and_then(|m| m.as_array()).context("GraphQL: no messages")?;
@@ -439,7 +458,9 @@ impl Graphql {
                 new += 1;
                 after = message["created_lt"].as_str().context("GraphQL: a message without created_lt")?.to_string();
                 let (Some(src), Some(body)) = (message["src"].as_str(), message["body"].as_str()) else { continue };
-                if let Some(key) = bid_key(&Boc::decode_base64(body)?)? {
+                if let Some(key) = bid_key(&Boc::decode_base64(body)?)?
+                    && kept(&message["dst_transaction"])?
+                {
                     bids.push((key, src.parse()?));
                 }
             }
@@ -651,7 +672,7 @@ mod tests {
 
     /// An endpoint that gives each request the next of `answers`, as status, header lines and body, on a
     /// connection of its own; it returns how many it answered.
-    fn endpoint(answers: Vec<(u16, &'static str, &'static str)>) -> (String, std::thread::JoinHandle<usize>) {
+    fn endpoint(answers: Vec<(u16, &'static str, String)>) -> (String, std::thread::JoinHandle<usize>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/graphql", listener.local_addr().unwrap());
@@ -681,15 +702,58 @@ mod tests {
 
     #[test]
     fn a_busy_endpoint_is_asked_again() {
-        let (url, answered) = endpoint(vec![(429, "Retry-After: 0\r\n", ""), (503, "Retry-After: 0\r\n", ""), (200, "", r#"{"data":{"x":1}}"#)]);
+        let (url, answered) = endpoint(vec![(429, "Retry-After: 0\r\n", String::new()), (503, "Retry-After: 0\r\n", String::new()), (200, "", r#"{"data":{"x":1}}"#.into())]);
         let data = Graphql::new(&url).unwrap().query("{ x }", serde_json::json!({})).unwrap();
         assert_eq!(data["x"], 1);
         assert_eq!(answered.join().unwrap(), 3);
         // still busy after four waits: reported, without the endpoint's address
-        let (url, answered) = endpoint(vec![(504, "Retry-After: 0\r\n", ""); 5]);
+        let (url, answered) = endpoint(vec![(504, "Retry-After: 0\r\n", String::new()); 5]);
         let error = format!("{:#}", Graphql::new(&url).unwrap().query("{ x }", serde_json::json!({})).unwrap_err());
         assert!(error.contains("504") && !error.contains("127.0.0.1"), "{error}");
         assert_eq!(answered.join().unwrap(), 5);
+    }
+
+    /// A message's body as the elector answers a bid: `op` and a query id.
+    fn answer(op: u32) -> serde_json::Value {
+        let mut b = CellBuilder::new();
+        b.store_u32(op).unwrap();
+        b.store_u64(7).unwrap();
+        serde_json::json!({"body": Boc::encode_base64(b.build().unwrap())})
+    }
+
+    /// The elector's transaction on a bid: aborted or not, and the messages it sent back.
+    fn on_bid(aborted: bool, ops: &[u32]) -> serde_json::Value {
+        serde_json::json!({"aborted": aborted, "out_messages": ops.iter().map(|op| answer(*op)).collect::<Vec<_>>()})
+    }
+
+    #[test]
+    fn a_bid_counts_once_the_elector_kept_it() {
+        assert!(kept(&on_bid(false, &[])).unwrap(), "kept, with no query id to confirm");
+        assert!(kept(&on_bid(false, &[0xf374_484c])).unwrap(), "kept and confirmed");
+        assert!(!kept(&on_bid(false, &[0xee6f_454c])).unwrap(), "sent back");
+        assert!(!kept(&on_bid(true, &[])).unwrap(), "aborted");
+        assert!(kept(&serde_json::Value::Null).is_err(), "a transaction the endpoint lacks");
+    }
+
+    #[test]
+    fn a_copy_of_a_bid_the_elector_sent_back_names_nobody() {
+        let key = HashBytes([9; 32]);
+        let mut body = CellBuilder::new();
+        body.store_u32(0x4e73_744b).unwrap();
+        body.store_u64(1).unwrap();
+        body.store_u256(&key).unwrap();
+        let body = Boc::encode_base64(body.build().unwrap());
+        let (owner, copier) = (format!("-1:{}", "a".repeat(64)), format!("-1:{}", "b".repeat(64)));
+        let bid = |id: &str, src: &str, lt: &str, answer: serde_json::Value| {
+            serde_json::json!({"id": id, "src": src, "body": body, "created_lt": lt, "dst_transaction": answer})
+        };
+        // the validator's bid, then a copy of it from another address, which the elector sends back
+        let page = serde_json::json!({"data": {"messages": [bid("1", &owner, "0x10", on_bid(false, &[])), bid("2", &copier, "0x11", on_bid(false, &[0xee6f_454c]))]}});
+        let (url, answered) = endpoint(vec![(200, "", page.to_string())]);
+        let elector: StdAddr = format!("-1:{}", "3".repeat(64)).parse().unwrap();
+        let bids = Graphql::new(&url).unwrap().bids(&elector, 1, 0, 2, None).unwrap();
+        assert_eq!(bids, vec![(key, owner.parse().unwrap())]);
+        assert_eq!(answered.join().unwrap(), 1);
     }
 
     #[test]
