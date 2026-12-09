@@ -200,7 +200,11 @@ def _depool_facts(store, config):
     try:
         state = scripts.read_depool_state(store, config, address, profile.get("wallet_address"))
     except process.OperationError as exc:
-        return [*lines, f"  It could not be read ({exc}); its account is {_account_status(store, config, address)}."]
+        status = _account_status(store, config, address)
+        # terminated and deleted, or never deployed: there is nothing to read, and the kit's error says no more
+        if status == "Nonexist":
+            return [*lines, "  Its account does not exist: nothing is left in it."]
+        return [*lines, f"  It could not be read ({exc}); its account is {status}."]
     rounds = state.get("rounds") or []
     staked = sum(_number(item.get("stake")) for item in rounds)
     participants = max((_number(item.get("participantQty")) for item in rounds), default=0)

@@ -87,7 +87,8 @@ class WalletDropTests(unittest.TestCase):
         )
 
     def drop(self, *flags, config=None, statistics=None, bidding=False, election=None, keys=(),
-             tty_answer=None, pending=None, later_election=None, elected=(), frozen=(), owed="0"):
+             tty_answer=None, pending=None, later_election=None, elected=(), frozen=(), owed="0",
+             depool_read=None, account="Active"):
         """Run wallet drop; returns (exit code, output, the saved config or None, the schedule mock)."""
         store = MagicMock()
         store.node_directory.side_effect = lambda name: self.tmp / "nodes" / name
@@ -121,8 +122,8 @@ class WalletDropTests(unittest.TestCase):
             credit = enter(patch("evernode.scripts.read_elector_credit",
                                  side_effect=owed if isinstance(owed, Exception) else None,
                                  return_value=None if isinstance(owed, Exception) else {"recoverable_nanotokens": owed}))
-            enter(patch("evernode.scripts.read_account_status", return_value="Active"))
-            enter(patch("evernode.scripts.read_depool_state", return_value={
+            enter(patch("evernode.scripts.read_account_status", return_value=account))
+            enter(patch("evernode.scripts.read_depool_state", side_effect=depool_read, return_value={
                 "self_balance_tokens": "21.5", "own_total_nanotokens": 40000000000000,
                 "rounds": [{"stake": "40000000000000", "participantQty": "2"}],
             }))
@@ -412,6 +413,13 @@ class WalletDropTests(unittest.TestCase):
         self.assertIn("you can lose all of these assets", unframed(out), "the first check passed")
         self.assertIn("it holds a validator key for the election open now", out)
         self.assert_nothing_changed(saved, schedule)
+
+    def test_a_depool_that_is_gone_is_said_so_without_the_failed_read(self):
+        failed = process.OperationError("###-ERROR: Cannot get DePool state!! In Get_DP_Info()")
+        code, out, saved, _ = self.drop("--yes", config=node(depool_terminated="gone"), depool_read=failed, account="Nonexist")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Its account does not exist: nothing is left in it.", out)
+        self.assertNotIn("Get_DP_Info", out)
 
     def test_what_cannot_be_read_is_said_and_the_drop_goes_on(self):
         code, out, saved, _ = self.drop("--yes", pending=process.OperationError("Could not read the pending transactions"))
