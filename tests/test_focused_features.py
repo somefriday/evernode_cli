@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,11 @@ from evernode import (
 )
 from evernode.arguments import build_argument_parser
 from support import PROJECT_SOURCE, make_node_configuration
+
+
+def _release(version):
+    """A version's release numbers, to compare: "77.0.3" is (77, 0, 3)."""
+    return tuple(int(part) for part in re.findall(r"\d+", version)[:3])
 
 
 class ProjectSourceTests(unittest.TestCase):
@@ -462,10 +468,14 @@ class FocusedFeatureTests(unittest.TestCase):
         """pip builds inside the checkout and reuses build/: a file a newer
         version deleted must not be built, installed and synced to nodes again."""
         try:
-            import setuptools  # noqa: F401
+            import setuptools
         except ImportError:
             self.skipTest("setuptools is not installed")
         root = Path(__file__).resolve().parents[1]
+        # pip builds with the setuptools pyproject.toml asks for; an older one reads that file differently
+        needed = re.search(r'"setuptools>=([\d.]+)"', (root / "pyproject.toml").read_text()).group(1)
+        if _release(setuptools.__version__) < _release(needed):
+            self.skipTest(f"setuptools {setuptools.__version__} is older than the {needed} pip builds with")
         ignore = shutil.ignore_patterns("__pycache__", "node_modules", "target", "runs", ".DS_Store")
         with tempfile.TemporaryDirectory() as temporary:
             checkout = Path(temporary) / "checkout"

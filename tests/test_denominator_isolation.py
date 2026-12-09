@@ -43,6 +43,9 @@ NEW_KIT_FILES = {"scripts/denominator_cycle.sh"}
 # wallet and depool groups, which gained wallet drop and depool terminate later. The top-level
 # page also gained the complaint group.
 GROWING_HELP = {"evernode", "evernode node setup", "evernode wallet", "evernode depool"}
+# The pages were captured with argparse as Python 3.13 and later write them: "-n, --name NAME",
+# where older ones write "-n NAME, --name NAME" and align the help column to that.
+CAPTURED_ARGPARSE = (3, 13)
 
 SAFE_MC = "-1:" + "a" * 64
 SAFE_BC = "0:" + "a" * 64
@@ -239,6 +242,8 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(self.now["next"], self.golden["next"])
         self.assertEqual(self.now["workchain"], self.golden["workchain"])
 
+    @unittest.skipIf(sys.version_info < CAPTURED_ARGPARSE,
+                     "the pages were captured with Python 3.13's argparse, which writes the flags differently")
     def test_every_help_page_is_identical_and_the_entry_points_keep_every_line(self):
         for page, text in self.golden["help"].items():
             with self.subTest(page=page):
