@@ -262,7 +262,10 @@ Command: [`complaint file`](../complaint/file.md). Code: `complaints.paid`; in t
 5. The count gives the evidence as a voter recounts it: the keys of the wallet the accused key's bid
    names, and the accused's own key. The severity is 2 when the estimate is severe and 1 otherwise; the elector
    does not read it.
-6. A copy of the elector takes the complaint from the paying wallet's address, with exactly what
+6. A complaint the election already holds with the same accused key, evidence, fine and filer is
+   refused: "This complaint is already registered" (`file::registered`). The elector's id for a
+   complaint hashes in the second it arrived, so it would take a later copy and keep its price again.
+   A copy of the elector takes the complaint from the paying wallet's address, with exactly what
    `complaint_storage_price` asks, then two votes of one stand-in key. A refusal, or an elector that
    does not save votes, stops it with nothing sent.
 7. It prints the count, what the pool earned, the estimate, the fine on the stake now, the reward, the

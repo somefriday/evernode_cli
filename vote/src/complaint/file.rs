@@ -15,7 +15,7 @@ use super::simulate::{self, Plan};
 use super::{View, accused, accused_name, as_key, ask_reads, asked, bid_reads, data, parse_share, parse_tokens, percent, tokens};
 use crate::campaign::hold_lock;
 use crate::elector::sandbox::Sandbox;
-use crate::elector::storage::{self, Complaint};
+use crate::elector::storage::{self, Complaint, Storage};
 use crate::elector::{answers, messages};
 use crate::node::Net;
 use crate::timeline::utc;
@@ -51,12 +51,24 @@ pub struct Prepared {
 /// `evidence`: the complaint's description and its severity.
 pub fn prepare(sb: Sandbox, election: u32, key: &UInt256, evidence: (Cell, u8), fine: u128, fine_part: u32, filer: &UInt256) -> Result<Prepared> {
     let (description, severity) = evidence;
+    if let Some(same) = registered(&sb.storage()?, election, key, &description, fine, fine_part, filer) {
+        bail!("This complaint is already registered: complaint {}; nothing sent", &same.hash.to_hex_string()[..12]);
+    }
     let body = messages::complaint(election, key, description, fine, fine_part, severity)?;
     let outcome = simulate::play(sb, Plan::New { election, accused: key.clone(), body: body.clone(), filer: filer.clone() }, false)?;
     let (answer, send) = outcome.filing.context("the copy filed nothing")?;
     ensure!(answer == FILED, "the elector would refuse it: it {} (0x{answer:08x}); nothing sent", answers::words(Some(answer), None, false));
     ensure!(outcome.saves_votes != Some(false), "the elector does not save votes, so no complaint can pass on it; nothing sent");
     Ok(Prepared { body, send, complaint: outcome.complaint.context("the copy holds no complaint")? })
+}
+
+/// The complaint `election` already holds that says what this one says: the same accused key, evidence, fine
+/// and filer. The elector's id for a complaint hashes in the second it arrived, so a copy filed a second later
+/// has another id and would be registered and paid again; it is found by what it says instead.
+fn registered<'a>(held: &'a Storage, election: u32, key: &UInt256, description: &Cell, fine: u128, fine_part: u32, filer: &UInt256) -> Option<&'a Complaint> {
+    held.past.iter().filter(|p| p.id == election).flat_map(|p| &p.complaints).find(|c| {
+        c.accused == *key && c.description.repr_hash() == description.repr_hash() && c.fine == fine && c.fine_part == fine_part && c.reward_addr == *filer
+    })
 }
 
 /// The net description's payer, in the masterchain: the elector takes complaints from there and pays credits
@@ -260,11 +272,17 @@ mod tests {
         let refused = |sb: Sandbox, fine: u128| format!("{:#}", prepare(sb, election, &key, (idle().evidence.cell().unwrap(), 2), fine, 0, &filer).err().expect("refused"));
         assert!(refused(sb.clone(), stake + 1).contains("the fine above the stake"));
         assert!(refused(sb.clone(), crate::EVER).contains("the fine not above the price"));
-        // the same complaint, from the same filer at the same time, is the same cell
+        // the same complaint again, in the same second or a minute later, when the elector would take it and be paid again
         let mut filed = sb.clone();
         let ready = prepare(sb, election, &key, (idle().evidence.cell().unwrap(), 2), 10_000 * crate::EVER, 0, &filer).unwrap();
         filed.run(&Input::Message { src: Box::new(masterchain(&filer).unwrap()), value: ready.send, body: ready.body, bounced: false }, false).unwrap();
-        assert!(refused(filed, 10_000 * crate::EVER).contains("already filed"));
+        assert!(refused(filed.clone(), 10_000 * crate::EVER).contains("This complaint is already registered"));
+        filed.now += 60;
+        assert!(refused(filed.clone(), 10_000 * crate::EVER).contains("This complaint is already registered"));
+        // another fine, or another filer, is another complaint
+        let evidence = || (idle().evidence.cell().unwrap(), 2);
+        assert!(prepare(filed.clone(), election, &key, evidence(), 10_001 * crate::EVER, 0, &filer).is_ok());
+        assert!(prepare(filed, election, &key, evidence(), 10_000 * crate::EVER, 0, &UInt256::from([0x43; 32])).is_ok());
     }
 
     #[test]
