@@ -137,6 +137,10 @@ class VoteGroupTests(unittest.TestCase):
             # one payer, named one way, before root is asked for
             (["propose", "-n", "validator01", "--pay-from", "w.json", "--endpoint", "u", "--burn"], "Pay from one wallet"),
             (["propose", "--endpoint", "u", "--burn", "--pay-from", str(self.tmp / "none.json")], "No such file"),
+            # what 0.6.8 took: a Safe flag and an address
+            (["propose", "-n", "validator01", "--endpoint", "u", "--burn", "--pay-from-safe"], "--pay-from-safe: it is gone: -n NAME pays"),
+            (["propose", "--endpoint", "u", "--burn", "--pay-from", "-1:" + "ab" * 32], "give the wallet's file, not its address"),
+            (["propose", "--endpoint", "u", "--burn", "--pay-from=0:" + "ab" * 32], "give the wallet's file, not its address"),
             (["status", "-n", "validator01", "--endpoint", "u"], "sudo"),
             # D4: managed nodes vote through join
             (["cast", "-n", "validator01", "--endpoint", "u", "--proposal", PROPOSAL],

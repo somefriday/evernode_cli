@@ -54,12 +54,13 @@ OFFLINE_COMMANDS = ("burn-key", "mint-wallet")
 VOTING_COMMANDS = ("cast", "run", "burn")
 # Commands that send to the chain: they name the endpoint when it is the default.
 SENDING_COMMANDS = ("propose", *VOTING_COMMANDS)
-# Engine options this group sets itself, or keeps off the command line.
+# Engine options this group sets itself, or keeps off the command line, and its own that are gone.
 REFUSED_OPTIONS = {
     "--net": "evernode describes the network itself; run evernode-vote for a net file",
     "--secret": "secrets are never accepted as command arguments",
     "--lock": "evernode names the lock itself: the node's election lock, when a -n node's Safe pays",
     "--from": "pay with -n NAME, from that node's Safe, or --pay-from FILE, which evernode checks",
+    "--pay-from-safe": "it is gone: -n NAME pays from that node's Safe",
 }
 # --elector-code bundled: the elector evernode ships, compiled from vendor/elector. No hash
 # is pinned for it: a validator may replace the source.
@@ -76,6 +77,13 @@ def handle_vote(args):
     for option, reason in REFUSED_OPTIONS.items():
         if any(item == option or item.startswith(option + "=") for item in args.args):
             raise process.OperationError(f"{option}: {reason}")
+    # before the option parser, which takes a masterchain address for an option
+    payer = wallet_file(args.args, "--pay-from")
+    if wallets.ADDRESS_PATTERN.fullmatch(payer):
+        raise process.OperationError(
+            f"--pay-from {payer}: give the wallet's file, not its address: its type, address and key, as on "
+            "the propose page (evernode vote mint-wallet makes one)"
+        )
     if args.command in OFFLINE_COMMANDS:
         # They read no chain and no key, so evernode adds no options to them, and
         # mint-wallet's own --name must not be read as evernode's -n.

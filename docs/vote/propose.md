@@ -43,7 +43,7 @@ Checks the change against the contract's rules, shows it and its price, dry-runs
 - A `--pay-from` file is one JSON object: `name`, which the question shows; `type`, `ever_wallet` or `multisig` (SafeMultisig, SetcodeMultisig, SurfMultisig); `address`; and the key, either `secret` (as `vote mint-wallet` writes it) or `keys`, key files `{"public", "secret"}` named relative to the file.
 - With no key in the file, it asks for the wallet's seed phrase at a hidden prompt, in a terminal, and passes it to the engine through a pipe; the phrase is never written.
 - A key that does not fit the wallet ends the command and nothing is paid: an `ever_wallet` must be the EverWallet of its key, and a `multisig` needs one of its custodians' keys.
-- `--from`, the engine's own wallet option, is refused: use `-n` or `--pay-from FILE`.
+- `--from`, the engine's own wallet option, is refused: use `-n` or `--pay-from FILE`. So are an address given to `--pay-from` in place of the file, and `--pay-from-safe`, which is gone (`-n` pays from the node's Safe).
 - The payer needs the price plus 3 tokens; the config keeps the price and returns the rest.
 - A proposal already registered is not paid for again; a change already in effect is refused.
 - A busy endpoint is asked again after a pause, which it says. If it gives up while a payment is on its way, it names the payment, which may still reach the config: check `vote status` before paying again.
