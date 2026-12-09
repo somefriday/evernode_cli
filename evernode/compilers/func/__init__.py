@@ -13,6 +13,7 @@ pinned there. The Dockerfile builds a contract's image around it.
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import tempfile
@@ -23,6 +24,8 @@ TOOLCHAIN = Path(__file__).resolve().parent
 TOOLCHAIN_FILES = ("package.json", "package-lock.json", "compile.cjs")
 # What an image takes from a contract folder; PINNED.json and tools/ are optional.
 CONTRACT_FILES = ("PINNED.json", "contracts", "tools")
+# compile.cjs's refusal of a contract that does not compile to the code hash its PINNED.json pins
+PIN_REFUSAL = re.compile(r"the contract compiles to [0-9a-f]{64}, but its PINNED\.json pins [0-9a-f]{64}")
 
 
 def node_image():
@@ -44,10 +47,17 @@ def build_image(name, source, timeout=1800):
         tag = f"local/evernode-{name}-tools:" + storage.calculate_directory_fingerprint(context)[:16]
         if docker.image_exists(tag):
             return tag, False
-        process.execute_command(
-            ["docker", "build", "--tag", tag, "--build-arg", f"NODE_IMAGE={node_image()}", str(context)],
-            timeout=timeout,
-        )
+        try:
+            process.execute_command(
+                ["docker", "build", "--tag", tag, "--build-arg", f"NODE_IMAGE={node_image()}", str(context)],
+                timeout=timeout,
+            )
+        except process.OperationError as exc:
+            # Docker's log of the build buries the one line that says why the contract was refused
+            refusal = PIN_REFUSAL.search(str(exc))
+            if refusal is None:
+                raise
+            raise process.OperationError(f"{source}: {refusal.group(0)}; nothing was built") from exc
     return tag, True
 
 

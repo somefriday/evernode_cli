@@ -168,6 +168,23 @@ class ImageTests(unittest.TestCase):
         self.assertIn(f"NODE_IMAGE={func.node_image()}", command)
         self.assertFalse(Path(command[-1]).exists(), "the build context is removed afterwards")
 
+    def test_a_contract_off_its_pinned_hash_is_refused_by_that_line_alone(self):
+        compiled, pinned = "e4" * 32, "55" * 32
+        log = ("#0 building with \"default\" instance using docker driver\n#13 [stage-1 6/6] RUN node compile.cjs\n"
+               f"#13 0.334 the contract compiles to {compiled}, but its PINNED.json pins {pinned}\n"
+               "ERROR: failed to build: failed to solve: exit code: 1")
+        with patch("evernode.docker.image_exists", return_value=False), \
+                patch("evernode.process.execute_command", side_effect=process.OperationError(log)):
+            with self.assertRaises(process.OperationError) as caught:
+                func.build_image("nominator", POOL)
+        self.assertEqual(str(caught.exception),
+                         f"{POOL}: the contract compiles to {compiled}, but its PINNED.json pins {pinned}; nothing was built")
+        # any other failure is passed on as Docker reported it
+        with patch("evernode.docker.image_exists", return_value=False), \
+                patch("evernode.process.execute_command", side_effect=process.OperationError("no space left on device")):
+            with self.assertRaisesRegex(process.OperationError, "^no space left on device$"):
+                func.build_image("nominator", POOL)
+
     def test_a_program_sees_its_work_directory_and_nothing_else(self):
         with patch("evernode.process.execute_command") as execute:
             compilers.run("local/x:1", "true", Path("/state/work"), {"A": 1}, timeout=7)
