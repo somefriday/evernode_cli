@@ -491,8 +491,9 @@ else
             exit 1
     esac
     # A rewrite that failed (a full disk) must not replace the console's key file,
-    # and the new file keeps the private mode the old one had.
-    if ! jq -e '.config.client_key' "${NODE_CFG_DIR}/console.tmp" >/dev/null 2>&1;then
+    # and the new file keeps the private mode the old one had. jq 1.6 (Ubuntu 22.04's and
+    # Debian 12's) passes -e on an empty file, so an empty one is checked first.
+    if [[ ! -s ${NODE_CFG_DIR}/console.tmp ]] || ! jq -e '.config.client_key' "${NODE_CFG_DIR}/console.tmp" >/dev/null 2>&1;then
         echo "###-ERROR(${SelfScriptName} line $LINENO): Cannot rewrite ${NODE_CFG_DIR}/console.json. Can't continue. Exit"
         rm -f "${NODE_CFG_DIR}/console.tmp"
         exit 1

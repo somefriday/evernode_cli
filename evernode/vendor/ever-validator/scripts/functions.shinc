@@ -965,7 +965,8 @@ function Get_Elector_Past_Elections() {
 #   Status 1 when the elector or the current set cannot be read.
 function DP_Held_Ended_Round() {
     local rounds_json="$1" past p34 p36 current next id at elected step reason result="" latest=-1
-    if ! jq -e '.rounds | type == "object" or type == "array"' <<< "$rounds_json" > /dev/null 2>&1;then
+    # jq 1.6 (Ubuntu 22.04's and Debian 12's) passes -e on an empty input, so an empty answer is checked first
+    if [[ -z $rounds_json ]] || ! jq -e '.rounds | type == "object" or type == "array"' <<< "$rounds_json" > /dev/null 2>&1;then
         log_error_stack "Cannot read the DePool's rounds"
         return 1
     fi
