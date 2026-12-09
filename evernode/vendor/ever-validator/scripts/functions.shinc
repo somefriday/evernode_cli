@@ -965,6 +965,10 @@ function Get_Elector_Past_Elections() {
 #   Status 1 when the elector or the current set cannot be read.
 function DP_Held_Ended_Round() {
     local rounds_json="$1" past p34 p36 current next id at elected step reason result="" latest=-1
+    if ! jq -e '.rounds | type == "object" or type == "array"' <<< "$rounds_json" > /dev/null 2>&1;then
+        log_error_stack "Cannot read the DePool's rounds"
+        return 1
+    fi
     past="$(Get_Elector_Past_Elections)" || return 1
     if $FORCE_USE_DAPP ;then
         p34="$($CALL_CLI -j getconfig 34)" || return 1

@@ -27,9 +27,9 @@ class HeldEndedRoundTests(unittest.TestCase):
         start = text.index("function DP_Held_Ended_Round() {")
         cls.function = text[start: text.index("\n}\n", start) + 3]
 
-    def held(self, rounds, past=((ENDED, RELEASE),), elector_ok=True, current=CURRENT, next_=NEXT, dapp=False):
-        """Run the rule on ROUNDS (a list, as evernode reads them, or a dict, as getRounds answers);
-        PAST is the elector's list of the elections whose stakes it holds."""
+    def held(self, rounds, past=((ENDED, RELEASE),), elector_ok=True, current=CURRENT, next_=NEXT, dapp=False, raw=None):
+        """Run the rule on ROUNDS (a list, as evernode reads them, or a dict, as getRounds answers), or on
+        RAW, the DePool's answer as text; PAST is the elector's list of the elections whose stakes it holds."""
         listed = json.dumps({"past_elections": [{"id": hex(i), "unfreeze_at": str(at)}  # as the elector lists them
                                                 for i, at in past]})
         p34 = json.dumps({"p34": {"utime_since": current}}) if current else "{}"
@@ -46,7 +46,8 @@ class HeldEndedRoundTests(unittest.TestCase):
                 + self.function
                 + 'DP_Held_Ended_Round "$1"; echo "rc=$?"\n'
             )
-            result = subprocess.run(["bash", str(case), json.dumps({"rounds": rounds})], capture_output=True,
+            answer = json.dumps({"rounds": rounds}) if raw is None else raw
+            result = subprocess.run(["bash", str(case), answer], capture_output=True,
                                     text=True, stdin=subprocess.DEVNULL, timeout=30)
         lines = result.stdout.splitlines()
         return lines[-1], lines[:-1]
@@ -77,6 +78,11 @@ class HeldEndedRoundTests(unittest.TestCase):
     def test_the_sets_are_read_from_either_source(self):
         self.assertEqual(self.held([round_(ENDED, 6)], dapp=True), ("rc=0", [f"{ENDED} {RELEASE}"]))
         self.assertEqual(self.held([round_(ENDED, 6)], next_=0), ("rc=0", [f"{ENDED} {RELEASE}"]))
+
+    def test_rounds_that_cannot_be_read_are_an_error(self):
+        for raw in ("", "{}", '{"Error": "the DePool could not be run"}', "not json"):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.held(None, raw=raw)[0], "rc=1")
 
     def test_an_elector_or_a_set_that_cannot_be_read_is_an_error(self):
         self.assertEqual(self.held([round_(ENDED, 6)], elector_ok=False)[0], "rc=1")

@@ -176,7 +176,8 @@ validator.
 11. If the DePool's round already carries this election's id, end with status 0.
 12. If a round of the DePool has ended while the elector still holds its stake, end with status 1
     before the tick ([ELECT-10](properties.md#elect-10)): a later run ticks once the elector has
-    released it.
+    released it. DePool rounds, an elector or a current set that cannot be read also end it with
+    status 1 before the tick.
 13. Send the *tick*: 1 token to the DePool with the tick payload. Follow the protocol, with the
     deadline as in the solo case.
 14. Wait for the effect: one of the DePool's rounds carries the election's id. The effect gets at

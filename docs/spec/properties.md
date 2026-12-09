@@ -865,7 +865,8 @@ tick, and nothing reaches the elector.
   round of the DePool that waits for its stake (step 4 or 6, no completion reason) was elected for
   a set that is neither the current nor the next one while the elector still lists that election.
   If so, nothing is sent and preparation ends with status 1: a later run ticks once the elector
-  has released it. An elector or a current set that cannot be read also ends it with status 1.
+  has released it. DePool rounds, an elector or a current set that cannot be read also end it with
+  status 1.
 - **Why.** The elector pays a round's stake back only once it has released it, at the time its own
   list of past elections gives.
 - **Enforced by.** `DP_Held_Ended_Round` in `functions.shinc`, called by `prepare_elections.sh`; the

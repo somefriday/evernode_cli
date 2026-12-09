@@ -661,7 +661,7 @@ fi
 # The tick waits while the elector holds the stake of the DePool's round that
 # has ended (ELECT-10): a later run ticks once the elector has released it.
 if ! Held_Round="$(DP_Held_Ended_Round "$Depool_Rounds_Info")";then
-    echoerr "###-ERROR(${SelfScriptName} line $LINENO): Cannot read the elector's past elections or the current validator set. The DePool is not ticked in this run."
+    echoerr "###-ERROR(${SelfScriptName} line $LINENO): Cannot read the DePool's rounds, the elector's past elections or the current validator set. The DePool is not ticked in this run."
     exit 1
 fi
 if [[ -n $Held_Round ]];then
