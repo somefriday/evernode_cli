@@ -61,7 +61,7 @@ function remove_stake() {
 
     # What this wallet holds before the withdrawal, so the effect of the
     # withdrawal is a fall from a known figure rather than an absolute one.
-    Staked_Before=$(jq -er '.total | tonumber | floor' <<< "$MSIG_participant_Info") || return 1
+    Staked_Before=$(DP_Part_Total "$MSIG_participant_Info") || return 1
 
     # Check if the multisig has a ordinary stake in the depool
     ST_QTY=$(jq -r '[.stakes[]] | length' <<< "$MSIG_participant_Info")

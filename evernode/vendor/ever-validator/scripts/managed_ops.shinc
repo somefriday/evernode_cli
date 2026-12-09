@@ -38,6 +38,17 @@ function Confirm_Managed_Operation() {
     esac
 }
 #=================================================
+# A participant's total stake, in nanotokens, as the DePool gives it: a decimal
+# string, kept as text. As a jq number it would lose nanotokens above 2^53 and
+# come out of arithmetic such as floor as 1e+16 for 10,000,000 tokens.
+# Input: the participant JSON
+# Output: the total; status 1 when it is not a decimal number
+function DP_Part_Total() {
+    local total
+    total=$(jq -r '.total' <<< "$1" 2>/dev/null)
+    [[ $total =~ ^[0-9]+$ ]] && echo "$total"
+}
+#=================================================
 # This wallet's own ordinary stake in a DePool, in nanotokens.
 # A wallet that is not a participant yet holds nothing, which is a normal
 # state before the first stake and after a completed withdrawal, so it is
@@ -57,7 +68,7 @@ function Get_DP_Own_Stake() {
         return 0
     fi
     participant=$(Get_DP_Part_Info "$Depool_addr" "$MSIG_addr") || return 1
-    jq -er '.total | tonumber | floor' <<< "$participant"
+    DP_Part_Total "$participant"
 }
 #=================================================
 # Find this wallet's pending transaction that exactly matches one this script

@@ -403,6 +403,32 @@ class DePoolOperationTests(unittest.TestCase):
 
 
 
+@unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "Requires bash and jq")
+class OwnStakeTests(unittest.TestCase):
+    """The DePool gives a participant's total as a decimal string."""
+
+    def own_stake(self, total):
+        program = (
+            'source "$MANAGED_OPS"\n'
+            "Get_DP_Parts_List() { echo '{\"participants\":[\"0:wallet\"]}'; }\n"
+            'Get_DP_Part_Info() { printf \'{"total":"%s"}\\n\' "$TOTAL"; }\n'
+            "Get_DP_Own_Stake 0:depool 0:wallet\n"
+        )
+        return subprocess.run(
+            ["bash", "-c", program], capture_output=True, text=True, timeout=30,
+            env=dict(os.environ, MANAGED_OPS=str(SCRIPTS / "managed_ops.shinc"), TOTAL=total),
+        )
+
+    def test_a_total_is_read_to_the_nanotoken(self):
+        for total in ("50000000000000", "10000000000000000", "12345678901234567"):
+            with self.subTest(total=total):
+                self.assertEqual(self.own_stake(total).stdout, total + "\n")
+
+    def test_a_total_that_is_not_a_decimal_number_is_an_error(self):
+        result = self.own_stake("")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+
+
 @unittest.skipUnless(
     shutil.which("bash") and shutil.which("jq") and shutil.which("bc"),
     "Requires bash, jq and bc",
